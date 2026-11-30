@@ -267,6 +267,328 @@ const showCustomConfirm = (() => {
   };
 })();
 
+// ========== 輕量零依賴 Markdown 轉列印 HTML（研究報告專用） ==========
+function markdownToPrintHtml(markdownText) {
+  if (!markdownText) return '';
+
+  // 1. 先保護程式碼區塊，避免內部符號被後續正則轉換
+  const codeBlocks = [];
+  let text = markdownText.replace(/\r\n/g, '\n').replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = codeBlocks.length;
+    const label = lang ? `<div class="print-code-lang">${escapeHtml(lang.toUpperCase())}</div>` : '';
+    codeBlocks.push(`<div class="print-code-block">${label}<pre><code>${escapeHtml(code.trimEnd())}</code></pre></div>`);
+    return `@@CODE_BLOCK_${idx}@@`;
+  });
+
+  // 2. 跳脫 HTML 防止 XSS
+  text = escapeHtml(text);
+
+  // 3. 逐行解析區塊結構（標題、表格、清單、引用、分隔線、段落）
+  const lines = text.split('\n');
+  const htmlParts = [];
+  let inUl = false;
+  let inOl = false;
+  let inTable = false;
+  let tableHeaderDone = false;
+
+  const closeLists = () => {
+    if (inUl) { htmlParts.push('</ul>'); inUl = false; }
+    if (inOl) { htmlParts.push('</ol>'); inOl = false; }
+  };
+  const closeTable = () => {
+    if (inTable) { htmlParts.push('</tbody></table>'); inTable = false; tableHeaderDone = false; }
+  };
+
+  const formatInline = (str) => str
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2">$1</a>');
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    // 程式碼區塊佔位符
+    if (/^@@CODE_BLOCK_\d+@@$/.test(trimmed)) {
+      closeLists();
+      closeTable();
+      htmlParts.push(trimmed);
+      continue;
+    }
+
+    // 空行
+    if (!trimmed) {
+      closeLists();
+      closeTable();
+      continue;
+    }
+
+    // 分隔線
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      closeLists();
+      closeTable();
+      htmlParts.push('<hr>');
+      continue;
+    }
+
+    // Markdown 表格
+    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+      closeLists();
+      const cells = trimmed.slice(1, -1).split('|').map(c => c.trim());
+      if (cells.every(c => /^:?-{2,}:?$/.test(c))) {
+        continue; // 略過分隔列 |---|---|
+      }
+      if (!inTable) {
+        inTable = true;
+        tableHeaderDone = false;
+        htmlParts.push('<table><thead><tr>' + cells.map(c => `<th>${formatInline(c)}</th>`).join('') + '</tr></thead><tbody>');
+        tableHeaderDone = true;
+      } else {
+        htmlParts.push('<tr>' + cells.map(c => `<td>${formatInline(c)}</td>`).join('') + '</tr>');
+      }
+      continue;
+    } else if (inTable) {
+      closeTable();
+    }
+
+    // 標題 H1 ~ H4
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      closeLists();
+      const level = headingMatch[1].length;
+      htmlParts.push(`<h${level}>${formatInline(headingMatch[2])}</h${level}>`);
+      continue;
+    }
+
+    // 引用區塊
+    if (trimmed.startsWith('&gt; ')) {
+      closeLists();
+      htmlParts.push(`<blockquote>${formatInline(trimmed.slice(5))}</blockquote>`);
+      continue;
+    }
+
+    // 無序清單
+    const ulMatch = trimmed.match(/^[-*+]\s+(.+)$/);
+    if (ulMatch) {
+      if (inOl) { htmlParts.push('</ol>'); inOl = false; }
+      if (!inUl) { htmlParts.push('<ul>'); inUl = true; }
+      htmlParts.push(`<li>${formatInline(ulMatch[1])}</li>`);
+      continue;
+    }
+
+    // 有序清單
+    const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (olMatch) {
+      if (inUl) { htmlParts.push('</ul>'); inUl = false; }
+      if (!inOl) { htmlParts.push('<ol>'); inOl = true; }
+      htmlParts.push(`<li>${formatInline(olMatch[1])}</li>`);
+      continue;
+    }
+
+    // 一般段落
+    closeLists();
+    htmlParts.push(`<p>${formatInline(trimmed)}</p>`);
+  }
+
+  closeLists();
+  closeTable();
+
+  // 4. 還原程式碼區塊
+  return htmlParts.join('\n').replace(/@@CODE_BLOCK_(\d+)@@/g, (_, idx) => codeBlocks[Number(idx)] || '');
+}
+
+// ========== 研究報告 PDF 匯出（隱藏 iframe + 原生列印另存 PDF） ==========
+function exportResearchToPDF(topic, reportHtml) {
+  if (!reportHtml || !reportHtml.trim()) {
+    showToast('目前沒有可匯出的研究報告內容喔～', 'warning');
+    return;
+  }
+
+  const safeTitle = (topic || '未命名研究主題').trim();
+  const nowStr = new Date().toLocaleString('zh-TW', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+
+  const printDocHtml = `<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <title>月讀醬研究報告_${escapeHtml(safeTitle)}</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 18mm 16mm;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: #1f1b2e;
+      font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 11pt;
+      line-height: 1.72;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .report-cover-header {
+      border-bottom: 2px solid #7c5cff;
+      padding-bottom: 12px;
+      margin-bottom: 22px;
+    }
+    .report-badge {
+      display: inline-block;
+      font-size: 8.5pt;
+      font-weight: 600;
+      color: #6b4ce6;
+      background: #f2edff;
+      padding: 3px 10px;
+      border-radius: 999px;
+      margin-bottom: 8px;
+    }
+    .report-main-title {
+      margin: 0 0 6px;
+      font-size: 20pt;
+      color: #1a142d;
+      line-height: 1.3;
+    }
+    .report-meta {
+      font-size: 9pt;
+      color: #6b6680;
+    }
+    h1, h2, h3, h4 {
+      color: #251c42;
+      page-break-after: avoid;
+      break-after: avoid;
+    }
+    h1 { font-size: 15.5pt; margin: 22px 0 10px; border-bottom: 1px solid #e6e0f8; padding-bottom: 4px; }
+    h2 { font-size: 13.5pt; margin: 18px 0 8px; color: #5b3fd6; }
+    h3 { font-size: 11.8pt; margin: 14px 0 6px; }
+    p { margin: 0 0 10px; text-align: justify; }
+    ul, ol { margin: 6px 0 12px; padding-left: 22px; }
+    li { margin-bottom: 4px; }
+    blockquote {
+      margin: 12px 0;
+      padding: 8px 14px;
+      border-left: 3.5px solid #8c6eff;
+      background: #f7f4ff;
+      color: #3d3556;
+      border-radius: 0 6px 6px 0;
+      break-inside: avoid;
+    }
+    code {
+      font-family: "JetBrains Mono", Menlo, Consolas, monospace;
+      font-size: 9.5pt;
+      background: #f3effc;
+      color: #6a38c2;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    pre {
+      margin: 12px 0;
+      padding: 10px 12px;
+      border: 1px solid #e2daf5;
+      border-radius: 8px;
+      background: #faf9fd;
+      white-space: pre-wrap;
+      word-break: break-word;
+      break-inside: avoid;
+    }
+    pre code {
+      background: transparent;
+      color: #241e38;
+      padding: 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 14px 0;
+      font-size: 9.8pt;
+      break-inside: avoid;
+    }
+    th, td {
+      border: 1px solid #d9d1ee;
+      padding: 7px 10px;
+      text-align: left;
+    }
+    th {
+      background: #f2edff;
+      color: #2c2150;
+      font-weight: 600;
+    }
+    a {
+      color: #5b3fd6;
+      text-decoration: underline;
+      word-break: break-all;
+    }
+    hr {
+      border: none;
+      border-top: 1px solid #e6e0f8;
+      margin: 18px 0;
+    }
+    .report-footer {
+      margin-top: 28px;
+      padding-top: 10px;
+      border-top: 1px solid #e6e0f8;
+      font-size: 8.5pt;
+      color: #857f99;
+      text-align: right;
+    }
+  </style>
+</head>
+<body>
+  <header class="report-cover-header">
+    <div class="report-badge">Tsukuyomi Research Studio</div>
+    <h1 class="report-main-title">${escapeHtml(safeTitle)}</h1>
+    <div class="report-meta">生成時間：${escapeHtml(nowStr)}</div>
+  </header>
+
+  <main class="report-body">
+    ${reportHtml}
+  </main>
+
+  <footer class="report-footer">
+    Generated by Tsukuyomi Chat (月讀醬)
+  </footer>
+</body>
+</html>`;
+
+  // 若前一次列印 iframe 還留著先清掉，避免殘留
+  document.getElementById('pdf-print-iframe')?.remove();
+
+  const iframe = document.createElement('iframe');
+  iframe.id = 'pdf-print-iframe';
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+
+  const iframeWin = iframe.contentWindow;
+  const iframeDoc = iframe.contentDocument || iframeWin.document;
+  iframeDoc.open();
+  iframeDoc.write(printDocHtml);
+  iframeDoc.close();
+
+  const originalTitle = document.title;
+  document.title = `月讀醬研究報告_${safeTitle}`;
+
+  iframeWin.onafterprint = () => {
+    document.title = originalTitle;
+    setTimeout(() => iframe.remove(), 300);
+  };
+
+  setTimeout(() => {
+    iframeWin.focus();
+    iframeWin.print();
+  }, 150);
+}
+
 // 音訊許可（首次點擊或按鍵）
 document.addEventListener("click", () => { userHasInteracted = true; }, { once: true });
 document.addEventListener("keydown", () => { userHasInteracted = true; }, { once: true });
@@ -1551,7 +1873,8 @@ function updateChatModelBadge(modelName) {
     loadResult(item) {
       const resultsContainer = document.getElementById('resultsContainer');
       const emptyState = document.getElementById('emptyState');
-
+      resultsContainer.dataset.topic = item.query || '未命名研究';
+      
       if (resultsContainer) {
         resultsContainer.innerHTML = item.fullResult;
         resultsContainer.scrollTop = 0;
@@ -1662,17 +1985,37 @@ function updateChatModelBadge(modelName) {
 
     exportData(format) {
       const resultsContainer = document.getElementById('resultsContainer');
-      const content = resultsContainer ? resultsContainer.innerText || '' : '';
+      const hasInvalidState =
+        !resultsContainer ||
+        resultsContainer.querySelector('.loading-state, .error-state') ||
+        !resultsContainer.innerText.trim();
+
+      if (hasInvalidState) {
+        showToast('目前沒有可匯出的研究報告內容喔～', 'warning');
+        return;
+      }
+
       const input = document.getElementById('researchInput');
-      const query = input?.value || '未命名研究';
+      const query =
+        resultsContainer.dataset.topic ||
+        input?.value.trim() ||
+        '未命名研究';
+
+      // 複製節點並移除上方統計列與空狀態，只保留乾淨報告本體
+      const cloned = resultsContainer.cloneNode(true);
+      cloned.querySelectorAll('.research-stats, .empty-state').forEach(el => el.remove());
+
+      if (format === 'pdf') {
+        exportResearchToPDF(query, cloned.innerHTML.trim());
+        return;
+      }
+
+      const content = cloned.innerText.trim();
       const timestamp = new Date().toISOString().split('T')[0];
 
       let data, filename, mimeType;
 
       switch (format) {
-        case 'pdf':
-          showToast('PDF 匯出功能目前尚無法使用 (´;ω;`)', 'warning');
-          return;
         case 'markdown':
           data = `# ${query}\n\n**生成時間:** ${new Date().toLocaleString('zh-TW')}\n\n---\n\n${content}\n`;
           filename = `research_${timestamp}.md`;
@@ -1688,6 +2031,8 @@ function updateChatModelBadge(modelName) {
           filename = `research_${timestamp}.txt`;
           mimeType = 'text/plain';
           break;
+        default:
+          return;
       }
 
       this.downloadFile(data, filename, mimeType);
@@ -1832,7 +2177,8 @@ function updateChatModelBadge(modelName) {
                 this.showResults({
                   success: true,
                   html: progress.result_html,
-                  stats: stats
+                  stats: stats,
+                  topic: query
                 });
 
                 window.researcherManagers?.historyManager?.addItem(query, progress.result_html);
@@ -1880,6 +2226,7 @@ function updateChatModelBadge(modelName) {
 
     showResults(data) {
       if (!this.resultsContainer) return;
+      if (data.topic) this.resultsContainer.dataset.topic = data.topic;
 
       const stats = data.stats || {};
       const successRate = typeof stats.successRate === 'number'
