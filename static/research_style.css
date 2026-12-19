@@ -3542,3 +3542,172 @@ summary.chat-thinking-summary:hover {
     margin-top: 16px;
   }
 }
+
+/* ========== 18. 多模態圖片辨識 UI（依模型能力動態調整） ========== */
+.chat-input-bar,
+#chat-input-area {
+  flex-wrap: wrap;
+}
+
+#chatInput {
+  min-width: 0;
+}
+
+.input-toolbar {
+  flex-shrink: 0;
+}
+
+#chat-input-area.is-dragover {
+  border-color: var(--accent-purple);
+  box-shadow: var(--specular), var(--shadow-float), 0 0 0 3px var(--accent-soft);
+}
+
+/* 輸入框頂部附圖預覽列 */
+.chat-image-preview-bar {
+  flex: 0 0 100%;
+  order: -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.chat-image-preview-bar.hidden {
+  display: none !important;
+}
+
+.chat-image-preview-item {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-tertiary);
+  flex-shrink: 0;
+}
+
+.chat-image-preview-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  cursor: zoom-in;
+}
+
+.chat-image-remove-btn {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(9, 9, 11, 0.8);
+  color: #fff;
+  font-size: 0.7rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.chat-image-remove-btn:hover {
+  background: var(--danger);
+}
+
+/* 對話氣泡內的附圖縮圖 */
+.chat-message-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.chat-message-images:last-child {
+  margin-bottom: 0;
+}
+
+.chat-message-images img {
+  max-width: 180px;
+  max-height: 180px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 1px solid var(--border-strong);
+  cursor: zoom-in;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.chat-message-images img:hover {
+  opacity: 0.92;
+  transform: scale(1.01);
+}
+
+/* 不支援視覺模型時的圖片選項禁用態 & 能力徽章 */
+.attach-menu-item.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.attach-menu-item.is-disabled:hover {
+  background: transparent;
+}
+
+.attach-menu-item .vision-capability-tag {
+  margin-left: auto;
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-purple);
+  border: 1px solid var(--accent-border);
+  white-space: nowrap;
+}
+
+.attach-menu-item.is-disabled .vision-capability-tag {
+  background: var(--bg-tertiary);
+  color: var(--text-tertiary);
+  border-color: var(--border-color);
+}
+
+.model-vision-pill {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.65rem;
+  font-weight: 600;
+  vertical-align: middle;
+  background: var(--accent-soft);
+  color: var(--accent-purple);
+  border: 1px solid var(--accent-border);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+/* 全螢幕圖片檢視燈箱（避免瀏覽器阻擋 data:URL 新分頁） */
+.image-lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--bg-overlay);
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10010;
+  padding: 24px;
+  cursor: zoom-out;
+  animation: fadeIn 0.15s ease;
+}
+
+.image-lightbox-overlay img {
+  max-width: 92vw;
+  max-height: 90vh;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-modal);
+  cursor: default;
+}

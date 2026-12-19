@@ -15,6 +15,8 @@ const DEFAULT_MAX_FACTS = 20;
 const AppState = {
   isResearching: false,
   isChatting: false,
+  supportsVision: false,
+  currentModel: DEFAULT_CHAT_MODEL,
 
   isBusy() {
     return this.isResearching || this.isChatting;
@@ -27,6 +29,67 @@ const AppState = {
   }
 };
 window.AppState = AppState;
+
+// 前端預判模型視覺能力（與後端 mlx_engine.py 規則對齊）
+function guessModelSupportsVision(modelId = '') {
+  if (!modelId) return false;
+  if (/gemma[-_]?3[-_]?1b/i.test(modelId)) return false;
+  return /(gemma[-_]?3[-_]?(4b|12b|27b)|gemma[-_]?3n|gemma[-_]?4|qwen[\d.]*[-_]?vl|llama[-_]?3\.2[-_]?(11b|90b)[-_]?vision|llava|pixtral|paligemma|minicpm[-_]?v|internvl|smolvlm|moondream|[-_]vl\b|vision)/i.test(modelId);
+}
+
+// 統一更新當前模型的視覺辨識權限與 UI 狀態
+function updateVisionCapability(modelName, serverVisionFlag = null) {
+  const prevSupported = AppState.supportsVision;
+  const supported = typeof serverVisionFlag === 'boolean'
+    ? serverVisionFlag
+    : guessModelSupportsVision(modelName);
+
+  AppState.currentModel = modelName || AppState.currentModel;
+  AppState.supportsVision = supported;
+
+  const uploadImgBtn = document.getElementById('quickUploadImageBtn');
+  if (uploadImgBtn) {
+    uploadImgBtn.disabled = !supported;
+    uploadImgBtn.classList.toggle('is-disabled', !supported);
+    uploadImgBtn.title = supported
+      ? '上傳圖片進行視覺辨識（亦支援貼上截圖或拖曳）'
+      : '目前模型僅支援純文字，請切換至 Gemma 3 (4B+) 或 Gemma 4';
+
+    const tag = uploadImgBtn.querySelector('.vision-capability-tag');
+    if (tag) tag.textContent = supported ? 'Vision' : '不支援';
+  }
+
+  // 若切換到純文字模型且仍有未送出的待傳圖片，自動清空並通知
+  const chatMgr = window.app?.chat;
+  if (prevSupported && !supported && chatMgr?.pendingImages?.length > 0) {
+    chatMgr.pendingImages = [];
+    chatMgr.renderImagePreviews();
+    showToast('已切換至純文字模型，已自動清除待傳送的圖片', 'info', 3000);
+  }
+}
+window.updateVisionCapability = updateVisionCapability;
+
+// 全螢幕圖片檢視燈箱
+function openImageLightbox(src) {
+  if (!src) return;
+  document.querySelector('.image-lightbox-overlay')?.remove();
+  const overlay = document.createElement('div');
+  overlay.className = 'image-lightbox-overlay';
+  const img = document.createElement('img');
+  img.src = src;
+  img.alt = '圖片預覽';
+  img.addEventListener('click', (e) => e.stopPropagation());
+  overlay.appendChild(img);
+
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onEsc);
+  };
+  const onEsc = (e) => { if (e.key === 'Escape') close(); };
+  overlay.addEventListener('click', close);
+  document.addEventListener('keydown', onEsc);
+  document.body.appendChild(overlay);
+}
 
 // =================== 通用工具函數 ===================
 
@@ -266,137 +329,6 @@ const showCustomConfirm = (() => {
     });
   };
 })();
-
-// ========== 輕量零依賴 Markdown 轉列印 HTML（研究報告專用） ==========
-function markdownToPrintHtml(markdownText) {
-  if (!markdownText) return '';
-
-  // 1. 先保護程式碼區塊，避免內部符號被後續正則轉換
-  const codeBlocks = [];
-  let text = markdownText.replace(/\r\n/g, '\n').replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
-    const idx = codeBlocks.length;
-    const label = lang ? `<div class="print-code-lang">${escapeHtml(lang.toUpperCase())}</div>` : '';
-    codeBlocks.push(`<div class="print-code-block">${label}<pre><code>${escapeHtml(code.trimEnd())}</code></pre></div>`);
-    return `@@CODE_BLOCK_${idx}@@`;
-  });
-
-  // 2. 跳脫 HTML 防止 XSS
-  text = escapeHtml(text);
-
-  // 3. 逐行解析區塊結構（標題、表格、清單、引用、分隔線、段落）
-  const lines = text.split('\n');
-  const htmlParts = [];
-  let inUl = false;
-  let inOl = false;
-  let inTable = false;
-  let tableHeaderDone = false;
-
-  const closeLists = () => {
-    if (inUl) { htmlParts.push('</ul>'); inUl = false; }
-    if (inOl) { htmlParts.push('</ol>'); inOl = false; }
-  };
-  const closeTable = () => {
-    if (inTable) { htmlParts.push('</tbody></table>'); inTable = false; tableHeaderDone = false; }
-  };
-
-  const formatInline = (str) => str
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2">$1</a>');
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    // 程式碼區塊佔位符
-    if (/^@@CODE_BLOCK_\d+@@$/.test(trimmed)) {
-      closeLists();
-      closeTable();
-      htmlParts.push(trimmed);
-      continue;
-    }
-
-    // 空行
-    if (!trimmed) {
-      closeLists();
-      closeTable();
-      continue;
-    }
-
-    // 分隔線
-    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
-      closeLists();
-      closeTable();
-      htmlParts.push('<hr>');
-      continue;
-    }
-
-    // Markdown 表格
-    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
-      closeLists();
-      const cells = trimmed.slice(1, -1).split('|').map(c => c.trim());
-      if (cells.every(c => /^:?-{2,}:?$/.test(c))) {
-        continue; // 略過分隔列 |---|---|
-      }
-      if (!inTable) {
-        inTable = true;
-        tableHeaderDone = false;
-        htmlParts.push('<table><thead><tr>' + cells.map(c => `<th>${formatInline(c)}</th>`).join('') + '</tr></thead><tbody>');
-        tableHeaderDone = true;
-      } else {
-        htmlParts.push('<tr>' + cells.map(c => `<td>${formatInline(c)}</td>`).join('') + '</tr>');
-      }
-      continue;
-    } else if (inTable) {
-      closeTable();
-    }
-
-    // 標題 H1 ~ H4
-    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
-    if (headingMatch) {
-      closeLists();
-      const level = headingMatch[1].length;
-      htmlParts.push(`<h${level}>${formatInline(headingMatch[2])}</h${level}>`);
-      continue;
-    }
-
-    // 引用區塊
-    if (trimmed.startsWith('&gt; ')) {
-      closeLists();
-      htmlParts.push(`<blockquote>${formatInline(trimmed.slice(5))}</blockquote>`);
-      continue;
-    }
-
-    // 無序清單
-    const ulMatch = trimmed.match(/^[-*+]\s+(.+)$/);
-    if (ulMatch) {
-      if (inOl) { htmlParts.push('</ol>'); inOl = false; }
-      if (!inUl) { htmlParts.push('<ul>'); inUl = true; }
-      htmlParts.push(`<li>${formatInline(ulMatch[1])}</li>`);
-      continue;
-    }
-
-    // 有序清單
-    const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
-    if (olMatch) {
-      if (inUl) { htmlParts.push('</ul>'); inUl = false; }
-      if (!inOl) { htmlParts.push('<ol>'); inOl = true; }
-      htmlParts.push(`<li>${formatInline(olMatch[1])}</li>`);
-      continue;
-    }
-
-    // 一般段落
-    closeLists();
-    htmlParts.push(`<p>${formatInline(trimmed)}</p>`);
-  }
-
-  closeLists();
-  closeTable();
-
-  // 4. 還原程式碼區塊
-  return htmlParts.join('\n').replace(/@@CODE_BLOCK_(\d+)@@/g, (_, idx) => codeBlocks[Number(idx)] || '');
-}
 
 // ========== 研究報告 PDF 匯出（隱藏 iframe + 原生列印另存 PDF） ==========
 function exportResearchToPDF(topic, reportHtml) {
@@ -646,6 +578,10 @@ function updateChatModelBadge(modelName) {
   document.querySelectorAll('.model-option').forEach(opt => {
     opt.classList.toggle('selected', opt.dataset.model === modelName);
   });
+
+  if (modelName) {
+    updateVisionCapability(modelName);
+  }
 }
 
 // =================== 主應用 IIFE ===================
@@ -914,6 +850,7 @@ function updateChatModelBadge(modelName) {
       this.useWebSearch = false;
       this.activeTypeWriterTimer = null;
       this.abortController = null;
+      this.pendingImages = [];
 
       this.chatHistory = document.querySelector('.chat-history');
       this.chatMessages = document.getElementById('chat-messages');
@@ -922,6 +859,10 @@ function updateChatModelBadge(modelName) {
       this.webSearchBtn = document.getElementById('webSearchToggleBtn');
       this.newChatBtn = document.querySelector('.new-chat-btn');
       this.typingIndicator = document.getElementById('typing-indicator');
+      this.inputArea = document.getElementById('chat-input-area');
+      this.imagePreviewBar = document.getElementById('chatImagePreviewBar');
+      this.imageUploadInput = document.getElementById('imageUpload');
+      this.quickUploadImageBtn = document.getElementById('quickUploadImageBtn');
 
       this.initEventListeners();
       this.renderSidebar();
@@ -942,8 +883,99 @@ function updateChatModelBadge(modelName) {
       try {
         localStorage.setItem(this.storageKey, JSON.stringify(this.data));
       } catch (e) {
+        // 若圖片累積導致 localStorage 滿載，僅清除舊訊息的圖片欄位保留純文字重存
+        if (e.name === 'QuotaExceededError') {
+          try {
+            Object.values(this.data).forEach(room => {
+              (room.messages || []).slice(0, -4).forEach(m => { delete m.images; });
+            });
+            localStorage.setItem(this.storageKey, JSON.stringify(this.data));
+            return;
+          } catch (retryErr) {
+            console.error("清理舊圖後仍無法保存聊天數據:", retryErr);
+          }
+        }
         console.error("保存聊天數據失敗:", e);
       }
+    }
+
+    compressImageFile(file, maxSide = 1024, quality = 0.85) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onload = () => {
+            let { width, height } = img;
+            if (width > maxSide || height > maxSide) {
+              const ratio = Math.min(maxSide / width, maxSide / height);
+              width = Math.round(width * ratio);
+              height = Math.round(height * ratio);
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+          };
+          img.onerror = reject;
+          img.src = e.target.result;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async addImageFiles(fileList) {
+      if (!fileList || fileList.length === 0) return;
+      if (!AppState.supportsVision) {
+        showToast('目前模型不支援圖片辨識，請先切換至 Gemma 3 (4B+) 或 Gemma 4', 'warning', 3200);
+        return;
+      }
+
+      const maxImages = 4;
+      for (const file of fileList) {
+        if (!file.type || !file.type.startsWith('image/')) continue;
+        if (this.pendingImages.length >= maxImages) {
+          showToast(`單次最多附上 ${maxImages} 張圖片喔～`, 'warning');
+          break;
+        }
+        try {
+          const dataUrl = await this.compressImageFile(file);
+          this.pendingImages.push(dataUrl);
+        } catch (err) {
+          console.error('圖片讀取失敗:', err);
+          showToast('圖片讀取失敗 (´;ω;`)', 'error');
+        }
+      }
+      this.renderImagePreviews();
+    }
+
+    renderImagePreviews() {
+      if (!this.imagePreviewBar) return;
+      this.imagePreviewBar.innerHTML = '';
+
+      if (this.pendingImages.length === 0) {
+        this.imagePreviewBar.classList.add('hidden');
+        return;
+      }
+
+      this.imagePreviewBar.classList.remove('hidden');
+      this.pendingImages.forEach((dataUrl, idx) => {
+        const item = document.createElement('div');
+        item.className = 'chat-image-preview-item';
+        item.innerHTML = `
+          <img src="${dataUrl}" alt="待傳送圖片">
+          <button type="button" class="chat-image-remove-btn" title="移除圖片">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        `;
+        item.querySelector('img').addEventListener('click', () => openImageLightbox(dataUrl));
+        item.querySelector('.chat-image-remove-btn').addEventListener('click', () => {
+          this.pendingImages.splice(idx, 1);
+          this.renderImagePreviews();
+        });
+        this.imagePreviewBar.appendChild(item);
+      });
     }
 
     stopActiveTypeWriter() {
@@ -982,6 +1014,58 @@ function updateChatModelBadge(modelName) {
           );
         });
       }
+
+      // 圖片入口 1：「+」選單點擊上傳圖片
+      this.quickUploadImageBtn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!AppState.supportsVision) {
+          showToast('目前模型僅支援純文字，請切換至 Gemma 3 (4B+) 或 Gemma 4', 'warning', 3200);
+          return;
+        }
+        window.app?.file?.closeQuickMenu();
+        this.imageUploadInput?.click();
+      });
+
+      this.imageUploadInput?.addEventListener('change', (e) => {
+        this.addImageFiles(e.target.files);
+        e.target.value = '';
+      });
+
+      // 圖片入口 2：輸入框直接 Cmd+V / Ctrl+V 貼上截圖
+      this.chatInput?.addEventListener('paste', (e) => {
+        const items = e.clipboardData?.items;
+        if (!items) return;
+        const imgFiles = [];
+        for (const item of items) {
+          if (item.type?.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) imgFiles.push(file);
+          }
+        }
+        if (imgFiles.length > 0) {
+          e.preventDefault();
+          this.addImageFiles(imgFiles);
+        }
+      });
+
+      // 圖片入口 3：拖曳圖片到輸入框
+      this.inputArea?.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        if (AppState.supportsVision) {
+          this.inputArea.classList.add('is-dragover');
+        }
+      });
+      this.inputArea?.addEventListener('dragleave', () => {
+        this.inputArea.classList.remove('is-dragover');
+      });
+      this.inputArea?.addEventListener('drop', (e) => {
+        e.preventDefault();
+        this.inputArea.classList.remove('is-dragover');
+        const files = Array.from(e.dataTransfer?.files || []);
+        if (files.some(f => f.type?.startsWith('image/'))) {
+          this.addImageFiles(files);
+        }
+      });
 
       bindEnterWithIME(this.chatInput, () => this.sendMessage(), true);
 
@@ -1081,6 +1165,20 @@ function updateChatModelBadge(modelName) {
         const div = document.createElement('div');
         div.className = `chat-message ${msg.role}`;
 
+        // 顯示使用者附圖縮圖
+        if (Array.isArray(msg.images) && msg.images.length > 0) {
+          const imgGrid = document.createElement('div');
+          imgGrid.className = 'chat-message-images';
+          msg.images.forEach(src => {
+            const img = document.createElement('img');
+            img.src = src;
+            img.alt = '附圖';
+            img.addEventListener('click', () => openImageLightbox(src));
+            imgGrid.appendChild(img);
+          });
+          div.appendChild(imgGrid);
+        }
+
         const parsed = extractClientThinking(msg.text);
         const finalThinking = msg.thinking || parsed.thinking;
         const finalAnswer = parsed.cleanText || msg.text;
@@ -1101,10 +1199,12 @@ function updateChatModelBadge(modelName) {
           div.appendChild(detailsEl);
         }
 
-        const textNode = document.createElement('div');
-        textNode.className = 'chat-answer-text';
-        textNode.textContent = finalAnswer;
-        div.appendChild(textNode);
+        if (finalAnswer) {
+          const textNode = document.createElement('div');
+          textNode.className = 'chat-answer-text';
+          textNode.textContent = finalAnswer;
+          div.appendChild(textNode);
+        }
 
         const sourcesDiv = createSourcesElement(msg.sources);
         if (sourcesDiv) div.appendChild(sourcesDiv);
@@ -1133,17 +1233,27 @@ function updateChatModelBadge(modelName) {
         return;
       }
 
-      if (!this.currentRoom || !this.chatInput.value.trim()) return;
-      const userMessage = this.chatInput.value.trim();
+      const userMessage = this.chatInput?.value.trim() || '';
+      const attachedImages = [...this.pendingImages];
+      if (!this.currentRoom || (!userMessage && attachedImages.length === 0)) return;
+
+      if (attachedImages.length > 0 && !AppState.supportsVision) {
+        showToast('目前模型不支援圖片辨識，請先移除圖片或切換至多模態模型', 'warning', 3200);
+        return;
+      }
 
       if (!this.data[this.currentRoom]) {
         this.data[this.currentRoom] = { messages: [], pinned: false };
       }
       this.data[this.currentRoom].messages.push({
         role: 'user',
-        text: userMessage
+        text: userMessage,
+        images: attachedImages.length > 0 ? attachedImages : undefined
       });
       this.saveData();
+
+      this.pendingImages = [];
+      this.renderImagePreviews();
       this.renderMessages();
 
       this.chatInput.value = '';
@@ -1151,7 +1261,11 @@ function updateChatModelBadge(modelName) {
 
       AppState.isChatting = true;
       this.disableInput();
-      this.fetchBotResponse(userMessage, this.currentRoom);
+      this.fetchBotResponse(
+        userMessage || '請幫我看看這張圖片的內容。',
+        this.currentRoom,
+        attachedImages
+      );
     }
 
     showTyping() {
@@ -1197,7 +1311,7 @@ function updateChatModelBadge(modelName) {
 
       if (this.chatInput) {
         this.chatInput.disabled = false;
-        this.chatInput.placeholder = '詢問初音未來及V家的問題或單純的聊聊天吧(•ω•)/';
+        this.chatInput.placeholder = '想問什麼，或單純聊聊天都可以喔 (・ω・)/';
       }
       if (this.sendBtn) {
         this.sendBtn.disabled = false;
@@ -1208,7 +1322,7 @@ function updateChatModelBadge(modelName) {
       document.querySelectorAll('.nav-center a').forEach(link => link.classList.remove('nav-busy'));
     }
 
-    async fetchBotResponse(message, targetRoom) {
+    async fetchBotResponse(message, targetRoom, images = []) {
       this.showTyping();
 
       const bubble = document.createElement('div');
@@ -1305,6 +1419,11 @@ function updateChatModelBadge(modelName) {
             updateIntimacyDisplay();
             localStorage.setItem("intimacyLevel", intimacyLevel);
           }
+        } else if (event.type === 'audio') {
+          if (event.audio_url) {
+            lastAudioUrl = event.audio_url;
+            safePlayAudio(lastAudioUrl);
+          }
         } else if (event.type === 'error') {
           throw new Error(event.error);
         }
@@ -1324,6 +1443,7 @@ function updateChatModelBadge(modelName) {
           signal: this.abortController.signal,
           body: JSON.stringify({
             message: message,
+            images: images,
             use_search: this.useWebSearch,
             use_local_rag: activeFiles.length > 0,
             active_files: activeFiles
@@ -1383,7 +1503,7 @@ function updateChatModelBadge(modelName) {
           bubble.remove();
           this.data[targetRoom]?.messages.push({
             role: 'bot',
-            text: '出錯了喔！'
+            text: err.message || '出錯了喔！'
           });
           this.saveData();
           if (this.currentRoom === targetRoom) {
@@ -1873,9 +1993,8 @@ function updateChatModelBadge(modelName) {
     loadResult(item) {
       const resultsContainer = document.getElementById('resultsContainer');
       const emptyState = document.getElementById('emptyState');
-      resultsContainer.dataset.topic = item.query || '未命名研究';
-      
       if (resultsContainer) {
+        resultsContainer.dataset.topic = item.query || '未命名研究';
         resultsContainer.innerHTML = item.fullResult;
         resultsContainer.scrollTop = 0;
       }
@@ -2460,7 +2579,7 @@ function updateChatModelBadge(modelName) {
         this.toggleBtn.classList.remove('has-active-files');
         this.toggleBtn.title = this.files.length > 0
           ? '目前未勾選任何 RAG 檔案（開啟右側面板勾選）'
-          : '附加檔案 (開啟端側混合檢索)';
+          : '附加圖片、檔案或管理知識庫';
       }
     }
 
@@ -3076,7 +3195,7 @@ function updateChatModelBadge(modelName) {
     maxFactsPerUser: DEFAULT_MAX_FACTS
   };
 
-  async function loadSettings() {
+  async function loadSettings(syncVision = true) {
     try {
       const response = await fetch('/api/settings', {
         method: 'GET',
@@ -3098,6 +3217,12 @@ function updateChatModelBadge(modelName) {
             maxFactsPerUser: Number(serverSettings.maxFactsPerUser) || DEFAULT_MAX_FACTS
           };
           localStorage.setItem(SETTINGS_KEY, JSON.stringify(validSettings));
+          if (syncVision) {
+            updateVisionCapability(
+              validSettings.smallLLM,
+              typeof serverSettings.visionSupported === 'boolean' ? serverSettings.visionSupported : null
+            );
+          }
           return validSettings;
         }
       }
@@ -3108,11 +3233,14 @@ function updateChatModelBadge(modelName) {
     try {
       const saved = localStorage.getItem(SETTINGS_KEY);
       if (saved) {
-        return { ...defaultSettings, ...JSON.parse(saved) };
+        const parsed = { ...defaultSettings, ...JSON.parse(saved) };
+        if (syncVision) updateVisionCapability(parsed.smallLLM);
+        return parsed;
       }
     } catch (e) {
       console.warn('localStorage 解析失敗:', e);
     }
+    if (syncVision) updateVisionCapability(defaultSettings.smallLLM);
     return { ...defaultSettings };
   }
 
@@ -3130,6 +3258,13 @@ function updateChatModelBadge(modelName) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ settings })
       });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        updateVisionCapability(
+          settings.smallLLM,
+          typeof data.visionSupported === 'boolean' ? data.visionSupported : null
+        );
+      }
       return res.ok;
     } catch (err) {
       console.warn('伺服器同步設定失敗（已儲存於本地）:', err);
@@ -3343,7 +3478,7 @@ function updateChatModelBadge(modelName) {
       const smallInput = document.getElementById('small-llm-input');
       if (smallInput) smallInput.value = newModelName;
 
-      const settings = await loadSettings();
+      const settings = await loadSettings(false);
       settings.smallLLM = newModelName;
       await saveSettings(settings);
 

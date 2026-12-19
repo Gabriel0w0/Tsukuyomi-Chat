@@ -1,17 +1,25 @@
 # -*- coding: utf-8 -*-
 """
 跨平台本機模型推論引擎 (macOS MLX / Windows & Linux CUDA 雙引擎自動切換)
-對外維持統一的 MLXChatModel 介面，支援單一常駐 GPU 執行緒與即時逐字串流
+支援純文字與多模態視覺推論 (Gemma 3 4B+ / Gemma 4)，維持單一常駐 GPU 執行緒與即時逐字串流
 """
 
+import base64
 import gc
-import sys
-import queue
+import inspect
+import io
+import json
 import logging
 import platform
+import queue
+import re
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Dict, Optional, Any, Union, Iterator
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Union
+
+from PIL import Image, ImageOps
 
 import config
 
@@ -19,11 +27,23 @@ logger = logging.getLogger("mlx_engine")
 
 MEMORY_MODEL_ID = getattr(config, "MEMORY_MODEL_ID", "mlx-community/gemma-3-1b-it-4bit")
 
-STOP_STRINGS = ("<end_of_turn>", "<eos>", "<|eot_id|>", "<|im_end|>", "</s>")
+STOP_STRINGS = ("<end_of_turn>", "<turn|>", "<eos>", "<|eot_id|>", "<|im_end|>", "</s>")
+
+# 視覺能力名稱規則（1B 明確排除，4B+ / Gemma 4 / 常見 VLM 納入）
+_TEXT_ONLY_PATTERN = re.compile(r"gemma[-_]?3[-_]?1b", re.IGNORECASE)
+_VISION_NAME_PATTERN = re.compile(
+    r"(gemma[-_]?3[-_]?(4b|12b|27b)|gemma[-_]?3n|gemma[-_]?4|"
+    r"qwen[\d.]*[-_]?vl|llama[-_]?3\.2[-_]?(11b|90b)[-_]?vision|"
+    r"llava|pixtral|paligemma|minicpm[-_]?v|internvl|smolvlm|moondream|[-_]vl\b|vision)",
+    re.IGNORECASE,
+)
+_VISION_CONFIG_KEYS = ("vision_config", "visual", "vision_tower", "mm_vision_tower")
 
 # ==================== 1. 自動偵測硬體與推論後端 ====================
 IS_APPLE_SILICON = (sys.platform == "darwin" and platform.machine() == "arm64")
 BACKEND = "none"
+HAS_MLX_VLM = False
+HAS_TORCH_VLM = False
 
 if IS_APPLE_SILICON:
     try:
@@ -37,6 +57,17 @@ if IS_APPLE_SILICON:
 
         BACKEND = "mlx"
         logger.info("🍎 偵測到 Apple Silicon，啟用 MLX Metal 推論引擎")
+
+        try:
+            from mlx_vlm import load as vlm_load
+            from mlx_vlm.generate import stream_generate as vlm_stream_generate
+            from mlx_vlm.prompt_utils import apply_chat_template as vlm_apply_chat_template
+            from mlx_vlm.utils import load_config as vlm_load_config
+
+            HAS_MLX_VLM = True
+            logger.info("👁️ 已偵測到 mlx-vlm，支援 Gemma 3 / Gemma 4 多模態視覺推論")
+        except ImportError:
+            logger.warning("⚠️ 未安裝 mlx-vlm，視覺辨識功能暫時停用（請執行 `uv pip install mlx-vlm`）")
     except ImportError:
         logger.warning("未安裝 mlx-lm，嘗試切換至 PyTorch 後端...")
 
@@ -46,9 +77,17 @@ if BACKEND == "none":
         from transformers import (
             AutoModelForCausalLM,
             AutoTokenizer,
-            TextIteratorStreamer,
             BitsAndBytesConfig,
+            TextIteratorStreamer,
         )
+
+        try:
+            from transformers import AutoModelForImageTextToText, AutoProcessor
+
+            HAS_TORCH_VLM = True
+        except ImportError:
+            AutoModelForImageTextToText = None
+            AutoProcessor = None
 
         BACKEND = "torch"
         device_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
@@ -60,7 +99,7 @@ if BACKEND == "none":
         ) from e
 
 
-# ==================== 2. MLX 模型名稱自動轉譯 (供 CUDA / CPU 使用) ====================
+# ==================== 2. MLX 模型名稱自動轉譯與能力檢測 ====================
 MLX_TO_HF_MAP = {
     "mlx-community/gemma-3-1b-it-4bit": "unsloth/gemma-3-1b-it-bnb-4bit",
     "mlx-community/gemma-3-4b-it-8bit": "unsloth/gemma-3-4b-it-bnb-4bit",
@@ -79,6 +118,87 @@ def resolve_model_id_for_backend(model_id: str) -> str:
         logger.info(f"🔄 [CUDA 相容映射] 將 MLX 模型 '{model_id}' 自動映射為 '{mapped}'")
         return mapped
     return model_id
+
+
+def _backend_supports_vlm() -> bool:
+    return (BACKEND == "mlx" and HAS_MLX_VLM) or (BACKEND == "torch" and HAS_TORCH_VLM)
+
+
+def _detect_multimodal_config(model_id: str) -> Optional[bool]:
+    """僅讀取本地路徑或 HuggingFace 本機快取的 config.json，避免阻塞網路"""
+    try:
+        local_cfg = Path(model_id) / "config.json"
+        if not local_cfg.is_file():
+            from huggingface_hub import hf_hub_download
+
+            cfg_path = hf_hub_download(
+                repo_id=model_id,
+                filename="config.json",
+                local_files_only=True,
+            )
+            local_cfg = Path(cfg_path)
+        cfg = json.loads(local_cfg.read_text(encoding="utf-8"))
+        if isinstance(cfg, dict):
+            return any(k in cfg for k in _VISION_CONFIG_KEYS)
+    except Exception:
+        return None
+    return None
+
+
+def _is_multimodal_model_id(model_id: str) -> bool:
+    """判斷指定模型是否為多模態視覺架構"""
+    if not model_id:
+        return False
+    if _TEXT_ONLY_PATTERN.search(model_id):
+        return False
+
+    cfg_result = _detect_multimodal_config(model_id)
+    if cfg_result is not None:
+        return cfg_result
+
+    return bool(_VISION_NAME_PATTERN.search(model_id))
+
+
+def check_model_supports_vision(model_id: Optional[str]) -> bool:
+    """供後端 API 與前端動態查詢：目前指定模型在當前環境是否支援圖片辨識"""
+    if not model_id or not _backend_supports_vlm():
+        return False
+
+    # 1. 若為當前已載入的主模型，直接回傳真實狀態
+    if (
+        _shared_llm_instance is not None
+        and _shared_llm_instance.model_name_or_path == model_id
+    ):
+        return _shared_llm_instance.supports_vision
+
+    # 2. 否則以本地 config.json 或命名規則判定
+    resolved = resolve_model_id_for_backend(model_id)
+    return _is_multimodal_model_id(resolved)
+
+
+def decode_base64_images(
+    images_b64: Optional[List[str]], max_side: int = 1024
+) -> List[Image.Image]:
+    """將前端傳來的 Base64 Data URL 轉為正規化的 PIL RGB Image 清單"""
+    if not images_b64:
+        return []
+
+    pil_images: List[Image.Image] = []
+    for item in images_b64[:4]:  # 單輪上限 4 張防止顯存暴增
+        if not item or not isinstance(item, str):
+            continue
+        try:
+            raw_b64 = item.split(",", 1)[1] if "," in item else item
+            raw_bytes = base64.b64decode(raw_b64)
+            img = Image.open(io.BytesIO(raw_bytes))
+            img = ImageOps.exif_transpose(img)
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            pil_images.append(img)
+        except Exception as e:
+            logger.warning(f"略過無效圖片資料: {e}")
+    return pil_images
 
 
 # ==================== 3. 跨平台統一模型封裝類別 ====================
@@ -101,6 +221,7 @@ class MLXChatModel:
         temperature: float = 0.35,
         top_p: float = 0.85,
         max_tokens: int = 4096,
+        enable_vision: bool = True,
     ):
         self.model_name_or_path = model_name_or_path
         self.actual_model_id = resolve_model_id_for_backend(model_name_or_path)
@@ -108,17 +229,39 @@ class MLXChatModel:
         self.default_top_p = top_p
         self.max_tokens = max_tokens
 
-        logger.info(f"正在載入模型 [{BACKEND.upper()}]: {self.actual_model_id}")
+        self.is_vlm = False
+        self.supports_vision = False
+        self.processor: Optional[Any] = None
+        self.vlm_config: Optional[Any] = None
+
+        want_vision = (
+            enable_vision
+            and _backend_supports_vlm()
+            and _is_multimodal_model_id(self.actual_model_id)
+        )
+
+        logger.info(
+            f"正在載入模型 [{BACKEND.upper()}{'-VLM' if want_vision else ''}]: {self.actual_model_id}"
+        )
 
         def _load_in_worker():
             if BACKEND == "mlx":
                 stream = self._ensure_mlx_stream()
                 with mx.stream(stream):
-                    return mlx_load(self.actual_model_id)
+                    if want_vision and HAS_MLX_VLM:
+                        try:
+                            vlm_model, processor = vlm_load(self.actual_model_id)
+                            vlm_cfg = vlm_load_config(self.actual_model_id)
+                            tok = getattr(processor, "tokenizer", processor)
+                            return vlm_model, tok, processor, vlm_cfg, True
+                        except Exception as e:
+                            logger.warning(
+                                f"⚠️ mlx-vlm 載入 '{self.actual_model_id}' 失敗，自動降級為純文字 mlx-lm: {e}"
+                            )
+                    lm_model, lm_tok = mlx_load(self.actual_model_id)
+                    return lm_model, lm_tok, None, None, False
             else:
-                tokenizer = AutoTokenizer.from_pretrained(self.actual_model_id)
                 load_kwargs: Dict[str, Any] = {"device_map": "auto"}
-
                 if torch.cuda.is_available():
                     if "bnb" not in self.actual_model_id.lower():
                         if "4bit" in model_name_or_path.lower():
@@ -136,15 +279,37 @@ class MLXChatModel:
                 else:
                     load_kwargs["torch_dtype"] = torch.float32
 
+                if want_vision and HAS_TORCH_VLM:
+                    try:
+                        processor = AutoProcessor.from_pretrained(self.actual_model_id)
+                        vlm_model = AutoModelForImageTextToText.from_pretrained(
+                            self.actual_model_id, **load_kwargs
+                        )
+                        vlm_model.eval()
+                        tok = getattr(processor, "tokenizer", processor)
+                        return vlm_model, tok, processor, None, True
+                    except Exception as e:
+                        logger.warning(
+                            f"⚠️ PyTorch VLM 載入失敗，降級為純文字 CausalLM: {e}"
+                        )
+
+                tokenizer = AutoTokenizer.from_pretrained(self.actual_model_id)
                 model = AutoModelForCausalLM.from_pretrained(
                     self.actual_model_id, **load_kwargs
                 )
                 model.eval()
-                return model, tokenizer
+                return model, tokenizer, None, None, False
 
-        self.model, self.tokenizer = self._gpu_executor.submit(_load_in_worker).result()
+        (
+            self.model,
+            self.tokenizer,
+            self.processor,
+            self.vlm_config,
+            self.is_vlm,
+        ) = self._gpu_executor.submit(_load_in_worker).result()
+        self.supports_vision = self.is_vlm
 
-        # 強制將 <end_of_turn> 等對話結束標記註冊進 Tokenizer 的 EOS 停止清單
+        # 強制將 <end_of_turn>、<turn|> 等對話結束標記註冊進 Tokenizer 的 EOS 停止清單
         self._stop_token_ids = set()
         raw_tokenizer = getattr(self.tokenizer, "_tokenizer", self.tokenizer)
         unk_id = getattr(raw_tokenizer, "unk_token_id", None)
@@ -154,14 +319,12 @@ class MLXChatModel:
 
         for stop_str in STOP_STRINGS:
             try:
-                # 1. 若為 MLX TokenizerWrapper，優先呼叫原生 add_eos_token
                 if hasattr(self.tokenizer, "add_eos_token"):
                     self.tokenizer.add_eos_token(stop_str)
             except Exception:
                 pass
 
             try:
-                # 2. 透過 convert_tokens_to_ids 直接查詢 Special Token ID (最準確)
                 if hasattr(raw_tokenizer, "convert_tokens_to_ids"):
                     tid = raw_tokenizer.convert_tokens_to_ids(stop_str)
                     if isinstance(tid, int) and tid >= 0 and tid != unk_id:
@@ -170,28 +333,37 @@ class MLXChatModel:
                 pass
 
             try:
-                # 3. 備援：透過 encode 查詢
                 ids = raw_tokenizer.encode(stop_str, add_special_tokens=False)
                 if len(ids) == 1 and ids[0] != unk_id:
                     self._stop_token_ids.add(ids[0])
             except Exception:
                 pass
 
-        # 同步寫入 MLX TokenizerWrapper 內部的 eos_token_ids 集合
         for attr_name in ("_eos_token_ids", "eos_token_ids"):
             eos_set = getattr(self.tokenizer, attr_name, None)
             if isinstance(eos_set, set):
                 eos_set.update(self._stop_token_ids)
 
+        mode_tag = f"{BACKEND.upper()}{'-VLM' if self.is_vlm else ''}"
         logger.info(
-            f"✅ 模型載入完成 [{BACKEND.upper()}]: {self.actual_model_id} (Stop IDs: {self._stop_token_ids})"
+            f"✅ 模型載入完成 [{mode_tag}]: {self.actual_model_id} "
+            f"(Vision: {self.supports_vision}, Stop IDs: {self._stop_token_ids})"
         )
 
     def unload(self):
-        """主動斷開底層模型權重與 Tokenizer 參照，確保即使外部仍持有實例也能立即釋放顯存"""
+        """主動斷開底層模型權重與 Processor/Tokenizer 參照，立即釋放顯存"""
         logger.info(f"🧹 正在卸載模型權重並釋放記憶體: {self.actual_model_id}")
         self.model = None
         self.tokenizer = None
+        self.processor = None
+        self.vlm_config = None
+        self.is_vlm = False
+        self.supports_vision = False
+
+    def _wants_thinking_mode(self) -> bool:
+        """Gemma 4 系列需要明確開啟 enable_thinking 才會輸出 CoT"""
+        name = f"{self.model_name_or_path} {self.actual_model_id}".lower()
+        return "gemma-4" in name or "gemma_4" in name
 
     @staticmethod
     def _truncate_at_stop_strings(text: str) -> str:
@@ -203,62 +375,162 @@ class MLXChatModel:
             text = text.replace(clean_tok, "")
         return text
 
-    def _format_messages(
-        self, messages: Union[str, List[Dict[str, str]], List[Any]]
-    ) -> str:
-        """將對話訊息統一轉換為模型 Tokenizer 支援的 Chat Template 字串"""
+    @staticmethod
+    def _normalize_messages(
+        messages: Union[str, List[Dict[str, Any]], List[Any]]
+    ) -> List[Dict[str, str]]:
+        """將各式對話輸入標準化為 [{'role': ..., 'content': ...}]"""
         if isinstance(messages, str):
-            chat_msgs = [{"role": "user", "content": messages}]
-        elif isinstance(messages, list):
-            chat_msgs = []
+            return [{"role": "user", "content": messages}]
+        if isinstance(messages, list):
+            chat_msgs: List[Dict[str, str]] = []
             for m in messages:
                 if isinstance(m, dict):
                     chat_msgs.append(
-                        {"role": m.get("role", "user"), "content": m.get("content", "")}
+                        {"role": m.get("role", "user"), "content": str(m.get("content", ""))}
                     )
                 elif hasattr(m, "content"):
                     role_type = getattr(m, "type", "user")
                     role_map = {"system": "system", "human": "user", "ai": "assistant"}
                     chat_msgs.append(
-                        {"role": role_map.get(role_type, "user"), "content": m.content}
+                        {"role": role_map.get(role_type, "user"), "content": str(m.content)}
                     )
                 else:
                     chat_msgs.append({"role": "user", "content": str(m)})
-        else:
-            chat_msgs = [{"role": "user", "content": str(messages)}]
+            return chat_msgs
+        return [{"role": "user", "content": str(messages)}]
+
+    @staticmethod
+    def _merge_system_messages(chat_msgs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """供不支援獨立 system 角色的 Chat Template 將 system 併入第一則 user 訊息"""
+        merged_msgs: List[Dict[str, Any]] = []
+        sys_content = ""
+        for msg in chat_msgs:
+            if msg["role"] == "system":
+                sys_content += str(msg["content"]) + "\n\n"
+            elif msg["role"] == "user" and sys_content:
+                if isinstance(msg["content"], list):
+                    new_content = [{"type": "text", "text": sys_content}] + msg["content"]
+                    merged_msgs.append({"role": "user", "content": new_content})
+                else:
+                    merged_msgs.append(
+                        {"role": "user", "content": sys_content + str(msg["content"])}
+                    )
+                sys_content = ""
+            else:
+                merged_msgs.append(msg)
+        if sys_content:
+            merged_msgs.append({"role": "user", "content": sys_content})
+        return merged_msgs
+
+    def _apply_template_safe(
+        self, host: Any, msgs: List[Dict[str, Any]], use_thinking: bool
+    ) -> str:
+        """安全套用 Chat Template，支援 Gemma 4 的 enable_thinking 與舊版自動降級"""
+        kwargs: Dict[str, Any] = {
+            "tokenize": False,
+            "add_generation_prompt": True,
+        }
+        if use_thinking:
+            kwargs["enable_thinking"] = True
+
+        for candidate_msgs in (msgs, self._merge_system_messages(msgs)):
+            try:
+                return host.apply_chat_template(candidate_msgs, **kwargs)
+            except TypeError:
+                kwargs.pop("enable_thinking", None)
+                try:
+                    return host.apply_chat_template(candidate_msgs, **kwargs)
+                except Exception:
+                    continue
+            except Exception:
+                continue
+
+        return "\n".join(f"{m['role']}: {m['content']}" for m in msgs) + "\nassistant: "
+
+    def _format_messages(
+        self, messages: Union[str, List[Dict[str, str]], List[Any]]
+    ) -> str:
+        """將純文字對話訊息轉換為 Chat Template 字串"""
+        chat_msgs = self._normalize_messages(messages)
 
         if hasattr(self.tokenizer, "apply_chat_template"):
-            try:
-                return self.tokenizer.apply_chat_template(
-                    chat_msgs,
-                    tokenize=False,
-                    add_generation_prompt=True,
-                )
-            except Exception:
-                merged_msgs = []
-                sys_content = ""
-                for msg in chat_msgs:
-                    if msg["role"] == "system":
-                        sys_content += msg["content"] + "\n\n"
-                    elif msg["role"] == "user" and sys_content:
-                        merged_msgs.append(
-                            {"role": "user", "content": sys_content + msg["content"]}
-                        )
-                        sys_content = ""
-                    else:
-                        merged_msgs.append(msg)
-                if sys_content:
-                    merged_msgs.append({"role": "user", "content": sys_content})
-                return self.tokenizer.apply_chat_template(
-                    merged_msgs,
-                    tokenize=False,
-                    add_generation_prompt=True,
-                )
+            return self._apply_template_safe(
+                self.tokenizer, chat_msgs, use_thinking=self._wants_thinking_mode()
+            )
 
         return (
             "\n".join(f"{m['role']}: {m['content']}" for m in chat_msgs)
             + "\nassistant: "
         )
+
+    def _format_vlm_prompt(
+        self,
+        messages: Union[str, List[Dict[str, str]], List[Any]],
+        num_images: int,
+    ) -> str:
+        """為多模態視覺輸入套用含圖片佔位符的 Chat Template（兼容 Gemma 3 / Gemma 4 CoT）"""
+        use_thinking = self._wants_thinking_mode()
+        if num_images <= 0:
+            return self._format_messages(messages)
+
+        chat_msgs = self._normalize_messages(messages)
+
+        # 1. Apple Silicon (mlx-vlm) 優先呼叫官方 apply_chat_template
+        if BACKEND == "mlx" and HAS_MLX_VLM and self.processor is not None:
+            cfg = self.vlm_config or getattr(self.model, "config", None)
+            vlm_tpl_kwargs: Dict[str, Any] = {"num_images": num_images}
+            if use_thinking:
+                try:
+                    tpl_params = inspect.signature(vlm_apply_chat_template).parameters
+                    if "enable_thinking" in tpl_params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in tpl_params.values()
+                    ):
+                        vlm_tpl_kwargs["enable_thinking"] = True
+                except (TypeError, ValueError):
+                    pass
+
+            for candidate_msgs in (chat_msgs, self._merge_system_messages(chat_msgs)):
+                try:
+                    return vlm_apply_chat_template(
+                        self.processor,
+                        cfg,
+                        candidate_msgs,
+                        **vlm_tpl_kwargs,
+                    )
+                except TypeError:
+                    vlm_tpl_kwargs.pop("enable_thinking", None)
+                    try:
+                        return vlm_apply_chat_template(
+                            self.processor,
+                            cfg,
+                            candidate_msgs,
+                            **vlm_tpl_kwargs,
+                        )
+                    except Exception:
+                        continue
+                except Exception:
+                    continue
+            logger.warning("mlx-vlm apply_chat_template 降級至 Processor 原生模板")
+
+        # 2. HuggingFace Processor 多模態結構化訊息（適用 PyTorch CUDA 及 MLX 備援）
+        vlm_msgs: List[Dict[str, Any]] = [dict(m) for m in chat_msgs]
+        last_user_idx = -1
+        for idx in range(len(vlm_msgs) - 1, -1, -1):
+            if vlm_msgs[idx]["role"] == "user":
+                last_user_idx = idx
+                break
+
+        img_blocks = [{"type": "image"} for _ in range(num_images)]
+        if last_user_idx >= 0:
+            user_text = str(vlm_msgs[last_user_idx]["content"])
+            vlm_msgs[last_user_idx]["content"] = img_blocks + [{"type": "text", "text": user_text}]
+        else:
+            vlm_msgs.append({"role": "user", "content": img_blocks + [{"type": "text", "text": ""}]})
+
+        template_host = self.processor if hasattr(self.processor, "apply_chat_template") else self.tokenizer
+        return self._apply_template_safe(template_host, vlm_msgs, use_thinking=use_thinking)
 
     def invoke(
         self,
@@ -266,67 +538,19 @@ class MLXChatModel:
         max_tokens: Optional[int] = None,
         temperature: Optional[float] = None,
         top_p: Optional[float] = None,
+        images: Optional[List[str]] = None,
     ) -> str:
-        """同步單次推論（自動適配 MLX 與 PyTorch CUDA，並在 <end_of_turn> 精準停止）"""
-        prompt = self._format_messages(messages)
-        temp = self.default_temperature if temperature is None else temperature
-        tp = self.default_top_p if top_p is None else top_p
-        tokens_limit = max_tokens or self.max_tokens
-
-        def _run_generate():
-            with self._gpu_lock:
-                if BACKEND == "mlx":
-                    stream = self._ensure_mlx_stream()
-                    with mx.stream(stream):
-                        sampler = make_sampler(temp=temp, top_p=tp)
-                        accumulated = []
-                        tail_window = ""
-                        for response in mlx_stream_generate(
-                            self.model,
-                            self.tokenizer,
-                            prompt=prompt,
-                            max_tokens=tokens_limit,
-                            sampler=sampler,
-                        ):
-                            if hasattr(response, "token") and response.token in self._stop_token_ids:
-                                break
-                            chunk = response.text if hasattr(response, "text") else str(response)
-                            if not chunk:
-                                continue
-                            accumulated.append(chunk)
-                            tail_window = (tail_window + chunk)[-40:]
-                            if any(s in tail_window for s in STOP_STRINGS):
-                                break
-                        mx.eval()
-                        full_text = "".join(accumulated)
-                        return self._truncate_at_stop_strings(full_text).strip()
-                else:
-                    inputs = self.tokenizer(prompt, return_tensors="pt").to(
-                        self.model.device
-                    )
-                    input_len = inputs["input_ids"].shape[1]
-                    eos_ids = (
-                        list(self._stop_token_ids)
-                        if self._stop_token_ids
-                        else [self.tokenizer.eos_token_id]
-                    )
-                    with torch.no_grad():
-                        outputs = self.model.generate(
-                            **inputs,
-                            max_new_tokens=tokens_limit,
-                            temperature=max(temp, 1e-4),
-                            top_p=tp,
-                            do_sample=(temp > 0),
-                            eos_token_id=eos_ids,
-                            pad_token_id=self.tokenizer.eos_token_id,
-                        )
-                    generated_ids = outputs[0][input_len:]
-                    raw_out = self.tokenizer.decode(
-                        generated_ids, skip_special_tokens=False
-                    )
-                    return self._truncate_at_stop_strings(raw_out).strip()
-
-        return self._gpu_executor.submit(_run_generate).result()
+        """同步單次推論（支援純文字與多模態圖片，並在 <end_of_turn> 精準停止）"""
+        chunks = list(
+            self.stream_invoke(
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                images=images,
+            )
+        )
+        return self._truncate_at_stop_strings("".join(chunks)).strip()
 
     def stream_invoke(
         self,
@@ -334,47 +558,134 @@ class MLXChatModel:
         max_tokens: Optional[int] = None,
         temperature: Optional[float] = None,
         top_p: Optional[float] = None,
+        images: Optional[List[str]] = None,
+        stop_event: Optional[threading.Event] = None,
     ) -> Iterator[str]:
-        """跨平台逐字串流推論（遇到 <end_of_turn> 立即終止串流）"""
-        prompt = self._format_messages(messages)
+        """跨平台逐字串流推論（自動依模型能力處理純文字／視覺多模態，支援即時中斷）"""
+        pil_images = decode_base64_images(images)
+        if pil_images and not self.supports_vision:
+            raise ValueError(
+                f"目前載入的模型 ({self.model_name_or_path}) 不支援圖片辨識，請切換至 Gemma 3 (4B+) 或 Gemma 4。"
+            )
+
+        prompt = (
+            self._format_vlm_prompt(messages, len(pil_images))
+            if self.is_vlm
+            else self._format_messages(messages)
+        )
         temp = self.default_temperature if temperature is None else temperature
         tp = self.default_top_p if top_p is None else top_p
         tokens_limit = max_tokens or self.max_tokens
 
+        local_stop = stop_event or threading.Event()
         token_queue: queue.Queue = queue.Queue()
 
         def _run_stream_in_worker():
+            chunk_count = 0
             try:
                 with self._gpu_lock:
                     if BACKEND == "mlx":
                         stream = self._ensure_mlx_stream()
                         with mx.stream(stream):
-                            sampler = make_sampler(temp=temp, top_p=tp)
                             tail_window = ""
-                            for response in mlx_stream_generate(
-                                self.model,
-                                self.tokenizer,
-                                prompt=prompt,
-                                max_tokens=tokens_limit,
-                                sampler=sampler,
-                            ):
-                                if hasattr(response, "token") and response.token in self._stop_token_ids:
+                            raw_tokenizer = getattr(self.tokenizer, "_tokenizer", self.tokenizer)
+                            use_incremental_decode = (
+                                self.is_vlm
+                                and HAS_MLX_VLM
+                                and hasattr(raw_tokenizer, "decode")
+                            )
+                            generated_token_ids: List[int] = []
+                            emitted_text_len = 0
+
+                            if self.is_vlm and HAS_MLX_VLM:
+                                vlm_gen_kwargs: Dict[str, Any] = {
+                                    "image": pil_images if pil_images else None,
+                                    "max_tokens": tokens_limit,
+                                    "temperature": temp,
+                                    "top_p": tp,
+                                }
+                                try:
+                                    vlm_sig = inspect.signature(vlm_stream_generate).parameters
+                                    if "skip_special_tokens" in vlm_sig:
+                                        vlm_gen_kwargs["skip_special_tokens"] = False
+                                except (TypeError, ValueError):
+                                    pass
+
+                                gen_iter = vlm_stream_generate(
+                                    self.model,
+                                    self.processor,
+                                    prompt,
+                                    **vlm_gen_kwargs,
+                                )
+                            else:
+                                sampler = make_sampler(temp=temp, top_p=tp)
+                                gen_iter = mlx_stream_generate(
+                                    self.model,
+                                    self.tokenizer,
+                                    prompt=prompt,
+                                    max_tokens=tokens_limit,
+                                    sampler=sampler,
+                                )
+
+                            for response in gen_iter:
+                                if local_stop.is_set():
                                     break
-                                chunk = response.text if hasattr(response, "text") else str(response)
+
+                                raw_tok = getattr(response, "token", None)
+                                tok_id: Optional[int] = None
+                                if raw_tok is not None:
+                                    try:
+                                        tok_id = int(raw_tok)
+                                    except (TypeError, ValueError):
+                                        tok_id = None
+
+                                if tok_id is not None and tok_id in self._stop_token_ids:
+                                    break
+
+                                # 針對 mlx-vlm 直接依 token ID 做 UTF-8 安全增量解碼，
+                                # 繞過 StreamingDetokenizer 對無空白中文語句的緩衝
+                                if use_incremental_decode and tok_id is not None:
+                                    generated_token_ids.append(tok_id)
+                                    decoded_full = raw_tokenizer.decode(
+                                        generated_token_ids,
+                                        skip_special_tokens=False,
+                                    )
+                                    safe_decoded = decoded_full.rstrip("\ufffd")
+                                    if len(safe_decoded) > emitted_text_len:
+                                        chunk = safe_decoded[emitted_text_len:]
+                                        emitted_text_len = len(safe_decoded)
+                                    else:
+                                        chunk = ""
+                                elif not (use_incremental_decode and generated_token_ids):
+                                    chunk = response.text if hasattr(response, "text") else str(response)
+                                else:
+                                    chunk = ""
+
                                 if not chunk:
                                     continue
+
                                 tail_window = (tail_window + chunk)[-40:]
                                 if any(s in tail_window for s in STOP_STRINGS):
                                     clean_piece = self._truncate_at_stop_strings(chunk)
                                     if clean_piece:
+                                        chunk_count += 1
                                         token_queue.put(("token", str(clean_piece)))
                                     break
+                                chunk_count += 1
                                 token_queue.put(("token", str(chunk)))
                             mx.eval()
                     else:
-                        inputs = self.tokenizer(prompt, return_tensors="pt").to(
-                            self.model.device
-                        )
+                        if self.is_vlm and pil_images and self.processor is not None:
+                            inputs = self.processor(
+                                text=[prompt],
+                                images=pil_images,
+                                return_tensors="pt",
+                            ).to(self.model.device)
+                        else:
+                            inputs = self.tokenizer(prompt, return_tensors="pt").to(
+                                self.model.device
+                            )
+
                         streamer = TextIteratorStreamer(
                             self.tokenizer,
                             skip_prompt=True,
@@ -404,16 +715,23 @@ class MLXChatModel:
                         gen_thread.start()
                         tail_window = ""
                         for chunk in streamer:
+                            if local_stop.is_set():
+                                break
                             tail_window = (tail_window + chunk)[-40:]
                             if any(s in tail_window for s in STOP_STRINGS):
                                 clean_piece = self._truncate_at_stop_strings(chunk)
                                 if clean_piece:
+                                    chunk_count += 1
                                     token_queue.put(("token", str(clean_piece)))
                                 break
                             cleaned_chunk = chunk.replace("<bos>", "").replace("<pad>", "")
                             if cleaned_chunk:
+                                chunk_count += 1
                                 token_queue.put(("token", str(cleaned_chunk)))
                         gen_thread.join(timeout=2.0)
+
+                mode_tag = f"{BACKEND.upper()}{'-VLM' if self.is_vlm else ''}"
+                logger.info(f"[{mode_tag}] 串流結束，共送出 {chunk_count} 個 chunk")
             except Exception as e:
                 logger.error(f"[{BACKEND.upper()} Worker] 串流推論發生錯誤: {e}", exc_info=True)
                 token_queue.put(("error", str(e)))
@@ -422,14 +740,18 @@ class MLXChatModel:
 
         self._gpu_executor.submit(_run_stream_in_worker)
 
-        while True:
-            kind, payload = token_queue.get()
-            if kind == "eof":
-                break
-            elif kind == "error":
-                raise RuntimeError(payload)
-            elif kind == "token":
-                yield payload
+        try:
+            while True:
+                kind, payload = token_queue.get()
+                if kind == "eof":
+                    break
+                elif kind == "error":
+                    raise RuntimeError(payload)
+                elif kind == "token":
+                    yield payload
+        finally:
+            # 若外部提早關閉 generator（例如使用者點擊停止輸出），立刻通知 GPU Worker 停工
+            local_stop.set()
 
 
 # ==================== 4. 記憶體清理與全域單例管理 ====================
@@ -493,12 +815,13 @@ def get_shared_llm(
                 temperature=temperature,
                 top_p=top_p,
                 max_tokens=max_tokens,
+                enable_vision=True,
             )
         return _shared_llm_instance
 
 
 def get_memory_llm(model_name_or_path: Optional[str] = None) -> MLXChatModel:
-    """取得或動態切換常駐的輕量級輔助模型 (預設 gemma-3-1b-it-4bit)"""
+    """取得或動態切換常駐的輕量級輔助模型 (預設 gemma-3-1b-it-4bit，強制純文字模式)"""
     global _memory_llm_instance
     target_model = (model_name_or_path or MEMORY_MODEL_ID).strip()
 
@@ -528,5 +851,6 @@ def get_memory_llm(model_name_or_path: Optional[str] = None) -> MLXChatModel:
                 temperature=0.2,
                 top_p=0.85,
                 max_tokens=512,
+                enable_vision=False,
             )
         return _memory_llm_instance

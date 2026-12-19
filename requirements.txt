@@ -25,9 +25,10 @@ safetensors>=0.8.0
 sentencepiece>=0.2.2
 protobuf>=7.36.2
 
-# [macOS Apple Silicon 專屬] 自動安裝 MLX Metal 引擎
+# [macOS Apple Silicon 專屬] 自動安裝 MLX Metal 與多模態視覺引擎
 mlx>=0.32.3; sys_platform == "darwin" and platform_machine == "arm64"
 mlx-lm>=0.32.0; sys_platform == "darwin" and platform_machine == "arm64"
+mlx-vlm>=0.3.0; sys_platform == "darwin" and platform_machine == "arm64"
 mlx-metal>=0.32.3; sys_platform == "darwin" and platform_machine == "arm64"
 
 # [Windows / Linux CUDA 專屬] 自動安裝 PyTorch 加速與 4-bit/8-bit 量化套件

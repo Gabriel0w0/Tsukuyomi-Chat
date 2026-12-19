@@ -37,8 +37,13 @@ from utils.regex import (
     emotion_weight,
 )
 
-# 從獨立的 mlx_engine 匯入模型封裝與單例獲取函數
-from mlx_engine import MLXChatModel, get_shared_llm, get_memory_llm
+# 從獨立的 mlx_engine 匯入模型封裝、單例獲取與視覺能力判定函數
+from mlx_engine import (
+    MLXChatModel,
+    get_shared_llm,
+    get_memory_llm,
+    check_model_supports_vision,
+)
 
 from memory_manager import MemorySystemManager
 memory_sys = MemorySystemManager.get_instance()
@@ -75,6 +80,8 @@ RE_MEMORY_RECALL_QUERY = re.compile(
     re.IGNORECASE,
 )
 
+DEFAULT_IMAGE_PROMPT = "請幫我看看這張圖片的內容。"
+
 
 def is_pure_memory_recall_query(user_message: str) -> bool:
     return bool(RE_MEMORY_RECALL_QUERY.search(user_message))
@@ -87,6 +94,13 @@ def _is_valid_model_id(model_str: Optional[str]) -> bool:
     if ":" in s and not re.match(r"^[a-zA-Z]:[\\/]", s):
         return False
     return True
+
+
+def _sanitize_images(images: Optional[List[str]], max_count: int = 4) -> List[str]:
+    """清理前端傳入的圖片 Base64 清單並限制單輪上限"""
+    if not images:
+        return []
+    return [img.strip() for img in images if isinstance(img, str) and img.strip()][:max_count]
 
 
 # ==================== 資料模型 (Pydantic V2 Models) ====================
@@ -149,7 +163,8 @@ class SettingsUpdateRequest(BaseModel):
 
 
 class ChatPayload(BaseModel):
-    message: str
+    message: str = ""
+    images: Optional[List[str]] = None
     use_search: bool = False
     use_local_rag: bool = True
     active_files: Optional[List[str]] = None
@@ -594,9 +609,9 @@ def extract_thinking_and_reply(raw_text: str) -> Tuple[str, str]:
     return thinking_text, clean_reply
 
 
-async def call_llm(messages: list) -> Tuple[str, str]:
+async def call_llm(messages: list, images: Optional[List[str]] = None) -> Tuple[str, str]:
     try:
-        raw_reply = await _to_thread(chat_model.invoke, messages)
+        raw_reply = await _to_thread(chat_model.invoke, messages, images=images)
         return extract_thinking_and_reply(raw_reply)
     except Exception as e:
         logger.error(f"模型回應失敗: {e}")
@@ -637,7 +652,7 @@ async def call_llm_and_parse_json(prompt: str) -> Optional[dict]:
 
 
 async def update_memory(user_id: str, user_message: str, last_bot_message: str = ""):
-    if is_pure_memory_recall_query(user_message):
+    if not user_message or is_pure_memory_recall_query(user_message):
         return
     await memory_sys.process_turn_memory(
         user_id=user_id,
@@ -680,9 +695,14 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
     global chat_model, MAX_TOKENS, MAX_MEMORY, MAX_FACTS_PER_USER
     session = req.session
     user_id = ensure_user_id_in_session(session)
-    user_message = (payload.message or "").strip()
-    if not user_message:
-        return JSONResponse({"error": "No message provided."}, status_code=400)
+
+    raw_user_message = (payload.message or "").strip()
+    images = _sanitize_images(payload.images)
+    if not raw_user_message and not images:
+        return JSONResponse({"error": "No message or images provided."}, status_code=400)
+
+    user_message = raw_user_message or DEFAULT_IMAGE_PROMPT
+    is_default_image_only = bool(images) and (not raw_user_message or raw_user_message == DEFAULT_IMAGE_PROMPT)
 
     user_settings = await fetch_user_settings_dict(user_id)
     MAX_TOKENS = user_settings["maxTokens"]
@@ -690,14 +710,24 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
     MAX_FACTS_PER_USER = user_settings["maxFactsPerUser"]
     chat_model.max_tokens = MAX_TOKENS
 
+    user_chat_llm = user_settings["smallLLM"]
+    if _is_valid_model_id(user_chat_llm) and user_chat_llm != chat_model.model_name_or_path:
+        chat_model = await _to_thread(get_shared_llm, user_chat_llm, 0.35, 0.85, MAX_TOKENS)
+
+    if images and not chat_model.supports_vision:
+        return JSONResponse(
+            {"error": f"目前載入的模型 ({chat_model.model_name_or_path}) 不支援圖片辨識，請切換至 Gemma 3 (4B+) 或 Gemma 4。"},
+            status_code=400,
+        )
+
     user_data = await get_user_data(user_id)
     retrieved_memories = await _to_thread(
         memory_sys.retrieve_memories,
         user_id,
-        user_message,
+        raw_user_message,
         top_k=5,
         core_limit=6,
-        is_recall_query=is_pure_memory_recall_query(user_message),
+        is_recall_query=is_pure_memory_recall_query(raw_user_message),
     )
     user_facts: List[str] = [
         m["content"]
@@ -708,7 +738,7 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
     search_sources: List[Dict[str, str]] = []
     search_warning = None
 
-    if payload.use_search:
+    if payload.use_search and not is_default_image_only:
         if is_pure_memory_recall_query(user_message):
             logger.info(f"[Chat] 偵測到個人記憶詢問 ('{user_message}')，自動略過網路搜尋以優先讀取長期記憶")
         else:
@@ -723,7 +753,7 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
 
     local_rag_context = ""
     local_rag_sources: List[Dict[str, str]] = []
-    if payload.use_local_rag:
+    if payload.use_local_rag and not is_default_image_only:
         from local_file_rag import LocalFileRAGManager
         rag_mgr = await _to_thread(LocalFileRAGManager.get_instance)
         local_rag_context, local_rag_sources = await _to_thread(
@@ -736,7 +766,7 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
 
     system_prompt = await generate_system_prompt(
         user_id,
-        user_message=user_message,
+        user_message=raw_user_message,
         user_data=user_data,
         retrieved_memories=retrieved_memories,
     )
@@ -781,14 +811,16 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
     last_bot_msg = history[-1]["bot"] if history else ""
     messages = build_chat_messages(history, llm_user_input, system_prompt)
 
-    user_chat_llm = user_settings["smallLLM"]
-    if _is_valid_model_id(user_chat_llm) and user_chat_llm != chat_model.model_name_or_path:
-        chat_model = await _to_thread(get_shared_llm, user_chat_llm, 0.35, 0.85, MAX_TOKENS)
+    thinking_text, bot_reply = await call_llm(messages, images=images if images else None)
 
-    thinking_text, bot_reply = await call_llm(messages)
-
-    append_short_term_history(user_id, session, user_message, bot_reply)
-    background.add_task(update_memory, user_id, user_message, last_bot_msg)
+    history_user_entry = (
+        f"[附上 {len(images)} 張圖片] {raw_user_message}".strip()
+        if images
+        else user_message
+    )
+    append_short_term_history(user_id, session, history_user_entry, bot_reply)
+    if not is_default_image_only:
+        background.add_task(update_memory, user_id, raw_user_message, last_bot_msg)
 
     intimacy, total_change = await update_intimacy(user_id, user_message, bot_reply)
     audio_url = await generate_tts(bot_reply, chat_model)
@@ -812,9 +844,14 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
     global chat_model, MAX_TOKENS, MAX_MEMORY, MAX_FACTS_PER_USER
     session = req.session
     user_id = ensure_user_id_in_session(session)
-    user_message = (payload.message or "").strip()
-    if not user_message:
-        return JSONResponse({"error": "No message provided."}, status_code=400)
+
+    raw_user_message = (payload.message or "").strip()
+    images = _sanitize_images(payload.images)
+    if not raw_user_message and not images:
+        return JSONResponse({"error": "No message or images provided."}, status_code=400)
+
+    user_message = raw_user_message or DEFAULT_IMAGE_PROMPT
+    is_default_image_only = bool(images) and (not raw_user_message or raw_user_message == DEFAULT_IMAGE_PROMPT)
 
     user_settings = await fetch_user_settings_dict(user_id)
     MAX_TOKENS = user_settings["maxTokens"]
@@ -822,14 +859,28 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
     MAX_FACTS_PER_USER = user_settings["maxFactsPerUser"]
     chat_model.max_tokens = MAX_TOKENS
 
+    user_chat_llm = user_settings["smallLLM"]
+    if _is_valid_model_id(user_chat_llm) and user_chat_llm != chat_model.model_name_or_path:
+        chat_model = await _to_thread(get_shared_llm, user_chat_llm, 0.35, 0.85, MAX_TOKENS)
+
+    # 若附上圖片但當前載入模型不支援視覺，透過 NDJSON error 事件直接回覆友善提示
+    if images and not chat_model.supports_vision:
+        async def unsupported_vision_generator():
+            yield json.dumps({
+                "type": "error",
+                "error": f"目前載入的模型 ({chat_model.model_name_or_path}) 不支援圖片辨識，請切換至 Gemma 3 (4B+) 或 Gemma 4。",
+            }, ensure_ascii=False) + "\n"
+
+        return StreamingResponse(unsupported_vision_generator(), media_type="application/x-ndjson")
+
     user_data = await get_user_data(user_id)
     retrieved_memories = await _to_thread(
         memory_sys.retrieve_memories,
         user_id,
-        user_message,
+        raw_user_message,
         top_k=5,
         core_limit=6,
-        is_recall_query=is_pure_memory_recall_query(user_message),
+        is_recall_query=is_pure_memory_recall_query(raw_user_message),
     )
     user_facts: List[str] = [
         m["content"]
@@ -840,7 +891,7 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
     search_sources: List[Dict[str, str]] = []
     search_warning = None
 
-    if payload.use_search:
+    if payload.use_search and not is_default_image_only:
         if is_pure_memory_recall_query(user_message):
             logger.info(f"[Chat Stream] 偵測到個人記憶詢問 ('{user_message}')，自動略過網路搜尋以優先讀取長期記憶")
         else:
@@ -855,7 +906,7 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
 
     local_rag_context = ""
     local_rag_sources: List[Dict[str, str]] = []
-    if payload.use_local_rag:
+    if payload.use_local_rag and not is_default_image_only:
         from local_file_rag import LocalFileRAGManager
         rag_mgr = await _to_thread(LocalFileRAGManager.get_instance)
         local_rag_context, local_rag_sources = await _to_thread(
@@ -868,7 +919,7 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
 
     system_prompt = await generate_system_prompt(
         user_id,
-        user_message=user_message,
+        user_message=raw_user_message,
         user_data=user_data,
         retrieved_memories=retrieved_memories,
     )
@@ -913,11 +964,9 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
     last_bot_msg = history[-1]["bot"] if history else ""
     messages = build_chat_messages(history, llm_user_input, system_prompt)
 
-    user_chat_llm = user_settings["smallLLM"]
-    if _is_valid_model_id(user_chat_llm) and user_chat_llm != chat_model.model_name_or_path:
-        chat_model = await _to_thread(get_shared_llm, user_chat_llm, 0.35, 0.85, MAX_TOKENS)
-
     all_sources = local_rag_sources + search_sources
+    if images:
+        logger.info(f"[Chat Stream] 使用者 {user_id} 附上 {len(images)} 張圖片進行多模態推論 ({chat_model.model_name_or_path})")
 
     async def event_generator():
         yield json.dumps({
@@ -932,7 +981,11 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
 
         def _bridge_tokens():
             try:
-                for token_str in chat_model.stream_invoke(messages):
+                for token_str in chat_model.stream_invoke(
+                    messages,
+                    images=images if images else None,
+                    stop_event=cancel_event,
+                ):
                     if cancel_event.is_set():
                         logger.info(f"[Chat Stream] 收到中斷訊號，立即停止模型推論 (user={user_id})")
                         break
@@ -966,6 +1019,7 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
                 elif kind == "token":
                     raw_accumulated += val
                     yield json.dumps({"type": "token", "text": val}, ensure_ascii=False) + "\n"
+                    await asyncio.sleep(0)
         finally:
             cancel_event.set()
 
@@ -974,24 +1028,50 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
 
         thinking_text, bot_reply = extract_thinking_and_reply(raw_accumulated)
 
-        append_short_term_history(user_id, session, user_message, bot_reply)
-        background.add_task(update_memory, user_id, user_message, last_bot_msg)
+        # 短期歷史與長期記憶僅記錄純文字，絕不寫入 Base64 圖片資料
+        history_user_entry = (
+            f"[附上 {len(images)} 張圖片] {raw_user_message}".strip()
+            if images
+            else user_message
+        )
+        append_short_term_history(user_id, session, history_user_entry, bot_reply)
+        if not is_default_image_only:
+            background.add_task(update_memory, user_id, raw_user_message, last_bot_msg)
 
         intimacy, total_change = await update_intimacy(user_id, user_message, bot_reply)
-        audio_url = await generate_tts(bot_reply, chat_model)
 
+        # 1. 文字推論結束後立即送出 done，不再讓 TTS 卡住前端文字渲染
         yield json.dumps({
             "type": "done",
             "reply": bot_reply,
             "thinking": thinking_text,
-            "audio_url": audio_url,
+            "audio_url": None,
             "intimacy": intimacy,
             "intimacy_level": get_intimacy_level_name(intimacy),
             "intimacy_change": total_change,
             "sources": all_sources,
         }, ensure_ascii=False) + "\n"
+        await asyncio.sleep(0)
 
-    return StreamingResponse(event_generator(), media_type="application/x-ndjson")
+        # 2. 接著補送 TTS 語音（若前端已中斷則跳過）
+        if await req.is_disconnected():
+            return
+        audio_url = await generate_tts(bot_reply, chat_model)
+        if audio_url and not await req.is_disconnected():
+            yield json.dumps({
+                "type": "audio",
+                "audio_url": audio_url,
+            }, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/get_intimacy")
@@ -1239,6 +1319,10 @@ async def research_api_legacy(req: Request, payload: ResearchPayload):
 async def get_settings(request: Request):
     user_id = ensure_user_id_in_session(request.session)
     settings_dict = await fetch_user_settings_dict(user_id)
+    settings_dict["visionSupported"] = await _to_thread(
+        check_model_supports_vision,
+        settings_dict.get("smallLLM", CHAT_MODEL),
+    )
     return JSONResponse(settings_dict)
 
 
@@ -1324,7 +1408,15 @@ async def save_settings(request: Request, settings_data: SettingsUpdateRequest):
         except Exception as e:
             logger.warning(f"記憶輔助模型切換失敗，維持原模型 ({memory_model.model_name_or_path}): {e}")
 
-    return JSONResponse({"success": True, "message": "設定已儲存"})
+    vision_supported = await _to_thread(
+        check_model_supports_vision,
+        chat_model.model_name_or_path,
+    )
+    return JSONResponse({
+        "success": True,
+        "message": "設定已儲存",
+        "visionSupported": vision_supported,
+    })
 
 
 @app.post("/api/settings/test-api")

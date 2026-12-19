@@ -159,14 +159,24 @@
           </div>
 
           <div id="chat-input-area" class="chat-input-bar">
+            <!-- 附圖縮圖預覽列（有圖片時自動展開於輸入框頂部） -->
+            <div id="chatImagePreviewBar" class="chat-image-preview-bar hidden"></div>
+            <input type="file" id="imageUpload" accept="image/*" multiple hidden>
+
             <!-- 左側「+」號附加檔案與快速上傳選單容器 -->
             <div class="attach-menu-wrapper">
-              <button id="toggleFilePanel" class="icon-btn attach-plus-btn" title="附加檔案或管理知識庫" type="button">
+              <button id="toggleFilePanel" class="icon-btn attach-plus-btn" title="附加圖片、檔案或管理知識庫" type="button">
                 <i class="fa-solid fa-plus"></i>
               </button>
 
               <!-- 向上彈出的快速選單 -->
               <div id="attachQuickMenu" class="attach-quick-menu hidden">
+                <button type="button" class="attach-menu-item" id="quickUploadImageBtn">
+                  <i class="fa-regular fa-image"></i>
+                  <span>上傳圖片（視覺辨識）</span>
+                  <span class="vision-capability-tag" id="visionCapabilityTag">Vision</span>
+                </button>
+                <div class="attach-menu-divider"></div>
                 <button type="button" class="attach-menu-item" id="quickUploadFileBtn">
                   <i class="fa-solid fa-file-arrow-up"></i>
                   <span>上傳檔案 (.pdf / .cpp / .py)</span>
@@ -203,15 +213,15 @@
                   <ul class="model-options-list" id="modelOptionsList">
                     <li class="model-option" data-model="mlx-community/gemma-3-4b-it-8bit">
                       <div class="model-option-info">
-                        <span class="model-option-title">Gemma 3 (4B)</span>
-                        <span class="model-option-desc">快速回應日常問題</span>
+                        <span class="model-option-title">Gemma 3 (4B) <span class="model-vision-pill">Vision</span></span>
+                        <span class="model-option-desc">快速回應日常問題，支援圖片辨識</span>
                       </div>
                       <i class="fa-solid fa-check model-check-icon"></i>
                     </li>
                     <li class="model-option" data-model="mlx-community/gemma-4-e4b-it-4bit">
                       <div class="model-option-info">
-                        <span class="model-option-title">Gemma 4 (E4B)</span>
-                        <span class="model-option-desc">更強大的語言理解能力</span>
+                        <span class="model-option-title">Gemma 4 (E4B) <span class="model-vision-pill">Vision</span></span>
+                        <span class="model-option-desc">更強大的語言與多模態理解能力</span>
                       </div>
                       <i class="fa-solid fa-check model-check-icon"></i>
                     </li>
