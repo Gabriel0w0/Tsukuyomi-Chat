@@ -49,7 +49,8 @@ function updateVisionCapability(modelName, serverVisionFlag = null) {
 
   const uploadImgBtn = document.getElementById('quickUploadImageBtn');
   if (uploadImgBtn) {
-    uploadImgBtn.disabled = !supported;
+    uploadImgBtn.disabled = false;
+    uploadImgBtn.setAttribute('aria-disabled', String(!supported));
     uploadImgBtn.classList.toggle('is-disabled', !supported);
     uploadImgBtn.title = supported
       ? '上傳圖片進行視覺辨識（亦支援貼上截圖或拖曳）'
@@ -128,6 +129,132 @@ function escapeHtml(text) {
   if (!text) return '';
   const map = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" };
   return String(text).replace(/[&<>"']/g, m => map[m]);
+}
+
+// ========== 聊天室 Markdown + KaTeX + 程式碼高亮渲染器 ==========
+function renderMarkdownToElement(container, rawText) {
+  if (!container) return;
+  if (!rawText) {
+    container.innerHTML = '';
+    return;
+  }
+
+  // 若 CDN 尚未載入完成，安全降級為純文字
+  if (!window.marked) {
+    container.textContent = rawText;
+    return;
+  }
+
+  // 1. 暫存程式碼區塊與行內程式碼，避免內部的 $ 符號被誤判為數學公式
+  const codePlaceholders = [];
+  let text = String(rawText).replace(/\r\n/g, '\n');
+
+  text = text.replace(/```[\s\S]*?```|`[^`\n]+`/g, (match) => {
+    const idx = codePlaceholders.length;
+    codePlaceholders.push(match);
+    return `@@CODE_PH_${idx}@@`;
+  });
+
+  // 2. 擷取區塊公式 ($$...$$, \[...\]) 與行內公式 ($...$, \(...\))
+  const mathPlaceholders = [];
+  const stashMath = (expr, displayMode) => {
+    const idx = mathPlaceholders.length;
+    mathPlaceholders.push({ expr: expr.trim(), displayMode });
+    return `@@MATH_PH_${idx}@@`;
+  };
+
+  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => stashMath(expr, true));
+  text = text.replace(/\\\[([\s\S]+?)\\\]/g, (_, expr) => stashMath(expr, true));
+  text = text.replace(/\\\(([\s\S]+?)\\\)/g, (_, expr) => stashMath(expr, false));
+  // 行內 $...$（避開 $100 金額或頭尾空白）
+  text = text.replace(/(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$/g, (_, expr) => stashMath(expr, false));
+
+  // 3. 還原程式碼佔位符，交由 marked 解析 Markdown
+  text = text.replace(/@@CODE_PH_(\d+)@@/g, (_, idx) => codePlaceholders[Number(idx)] || '');
+
+  let html = window.marked.parse(text, {
+    breaks: true,
+    gfm: true
+  });
+
+  // 4. XSS 清洗
+  if (window.DOMPurify) {
+    html = window.DOMPurify.sanitize(html);
+  }
+
+  // 5. 還原數學公式並透過 KaTeX 渲染
+  html = html.replace(/@@MATH_PH_(\d+)@@/g, (_, idx) => {
+    const item = mathPlaceholders[Number(idx)];
+    if (!item) return '';
+    if (window.katex) {
+      try {
+        return window.katex.renderToString(item.expr, {
+          displayMode: item.displayMode,
+          throwOnError: false,
+          strict: false
+        });
+      } catch (e) {
+        return escapeHtml(item.expr);
+      }
+    }
+    return escapeHtml(item.expr);
+  });
+
+  container.classList.add('markdown-body');
+  container.innerHTML = html;
+
+  // 6. 程式碼高亮 + 加上語言標籤與「複製」按鈕
+  container.querySelectorAll('pre > code').forEach((codeEl) => {
+    const preEl = codeEl.parentElement;
+    if (!preEl || preEl.parentElement?.classList.contains('code-block-wrapper')) return;
+
+    const langMatch = codeEl.className.match(/language-([a-zA-Z0-9_+-]+)/);
+    const langLabel = langMatch ? langMatch[1] : 'code';
+
+    if (window.hljs) {
+      try {
+        window.hljs.highlightElement(codeEl);
+      } catch (e) {
+        // 未知語言時靜默略過
+      }
+    }
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'code-block-wrapper';
+
+    const header = document.createElement('div');
+    header.className = 'code-block-header';
+    header.innerHTML = `
+      <span class="code-lang-label">${escapeHtml(langLabel)}</span>
+      <button type="button" class="code-copy-btn" title="複製程式碼">
+        <i class="fa-regular fa-copy"></i> <span>複製</span>
+      </button>
+    `;
+
+    const copyBtn = header.querySelector('.code-copy-btn');
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(codeEl.textContent || '');
+        copyBtn.innerHTML = '<i class="fa-solid fa-check"></i> <span>已複製</span>';
+        copyBtn.classList.add('copied');
+        setTimeout(() => {
+          copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i> <span>複製</span>';
+          copyBtn.classList.remove('copied');
+        }, 1600);
+      } catch {
+        showToast('複製失敗，請手動選取複製', 'warning');
+      }
+    });
+
+    preEl.parentNode.insertBefore(wrapper, preEl);
+    wrapper.append(header, preEl);
+  });
+
+  // 7. 讓所有外部連結在新分頁開啟
+  container.querySelectorAll('a[href]').forEach((a) => {
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+  });
 }
 
 // 綁定支援 macOS / Windows 注音與中文輸入法防誤觸的 Enter 事件
@@ -567,7 +694,7 @@ function updateIntimacyDisplay() {
 }
 
 // 更新聊天框內的模型名稱徽章與選單勾選狀態
-function updateChatModelBadge(modelName) {
+function updateChatModelBadge(modelName, syncVision = true) {
   const modelNameEl = document.getElementById('current-model-name');
   if (modelNameEl && modelName) {
     const shortName = modelName.includes('/') ? modelName.split('/').pop() : modelName;
@@ -579,7 +706,7 @@ function updateChatModelBadge(modelName) {
     opt.classList.toggle('selected', opt.dataset.model === modelName);
   });
 
-  if (modelName) {
+  if (syncVision && modelName) {
     updateVisionCapability(modelName);
   }
 }
@@ -1202,7 +1329,11 @@ function updateChatModelBadge(modelName) {
         if (finalAnswer) {
           const textNode = document.createElement('div');
           textNode.className = 'chat-answer-text';
-          textNode.textContent = finalAnswer;
+          if (msg.role === 'bot') {
+            renderMarkdownToElement(textNode, finalAnswer);
+          } else {
+            textNode.textContent = finalAnswer;
+          }
           div.appendChild(textNode);
         }
 
@@ -1349,6 +1480,7 @@ function updateChatModelBadge(modelName) {
       this.chatMessages.insertBefore(bubble, this.typingIndicator);
 
       let rawAccumulated = "";
+      let lastMdRenderTime = 0;
       let finalSources = [];
 
       const handleStreamLine = (line) => {
@@ -1383,7 +1515,11 @@ function updateChatModelBadge(modelName) {
           }
 
           if (state.answer) {
-            answerNode.textContent = state.answer;
+            const now = performance.now();
+            if (now - lastMdRenderTime > 60) {
+              renderMarkdownToElement(answerNode, state.answer);
+              lastMdRenderTime = now;
+            }
           }
 
           if (this.currentRoom === targetRoom) {
@@ -3286,7 +3422,7 @@ function updateChatModelBadge(modelName) {
 
     applyTheme(settings.theme);
     applyFontSize(settings.fontSize);
-    updateChatModelBadge(settings.smallLLM || DEFAULT_CHAT_MODEL);
+    updateChatModelBadge(settings.smallLLM || DEFAULT_CHAT_MODEL, false);
 
     const themeSelect = document.getElementById('theme-select');
     if (themeSelect) {

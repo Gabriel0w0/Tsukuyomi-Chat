@@ -1,6 +1,35 @@
 # Update Log
 
 *-**Miku** (Kawaii)-* 
+## 2026-12-20 (Version 2.4.0)
+
+### Multimodal Vision & Gemma 4 Reasoning (`mlx_engine.py`, `app.py`, `research_script.js`, `research_style.css`)
+
+- **Cross-Platform VLM Engine**: Integrated `mlx-vlm` (macOS Apple Silicon) and `AutoModelForImageTextToText` (PyTorch CUDA) into `MLXChatModel`, supporting multimodal vision inference for Gemma 3 (4B+) and Gemma 4 with automatic model capability detection (`check_model_supports_vision`) and dynamic UI state toggling.
+- **Multi-Entry Image Upload**: Added image attachment support via the `+` quick menu, clipboard paste (`Cmd+V` / `Ctrl+V`), and drag-and-drop, complete with client-side JPEG compression, a thumbnail preview bar, and a fullscreen lightbox viewer.
+- **Gemma 4 CoT & UTF-8 Incremental Streaming**: Enabled Chain-of-Thought (`enable_thinking=True`) for Gemma 4 templates and added `<turn|>` to `STOP_STRINGS`. Replaced `mlx-vlm`'s space-buffered `StreamingDetokenizer` with UTF-8-safe incremental token-ID decoding (`raw_tokenizer.decode` + `rstrip("\ufffd")`), ensuring smooth token-by-token streaming for both English CoT and Traditional Chinese replies.
+
+### Streaming Decoupling & 1B Translation Optimization (`app.py`, `tts/translation.py`, `tts/voicevox.py`)
+
+- **Non-Blocking Text & Audio Stream**: Decoupled text completion (`done` event) from TTS audio generation (`audio` event) in `/chat/stream`, adding anti-buffering headers (`X-Accel-Buffering: no`, `Cache-Control: no-cache`) and `asyncio.sleep(0)` flushes so final replies render immediately without waiting for voice synthesis.
+- **1B Japanese Translation Hardening**: Refactored `translate_to_japanese()` with a strict Japanese system prompt, few-shot example, `temperature=0.1`, dynamic `max_tokens`, and `asyncio.to_thread()` execution—cutting generation from ~195 chunks down to ~25 chunks while eliminating verbose English explanations. Added `_clean_japanese_tts_text()` in `tts/voicevox.py` as a secondary safeguard before VOICEVOX synthesis.
+
+### Chatroom Markdown, KaTeX & Full Offline Frontend (`index.html`, `research_script.js`, `research_style.css`)
+
+- **Rich Chat Rendering**: Added `renderMarkdownToElement()` integrating `marked`, `DOMPurify` (XSS sanitization), `highlight.js` (syntax highlighting with language badges and one-click copy buttons), and `KaTeX` math rendering (`$$...$$`, `\[...\]`, `$...$`, `\(...\)`) with 60ms throttled live rendering during streaming.
+- **100% CDN-Free Offline Assets**: Localized all third-party frontend dependencies (`KaTeX` + math fonts, `marked`, `DOMPurify`, `highlight.js`, `PixiJS`, `pixi-live2d-display`, `tsParticles`) into `/static/libs/` for reliable offline execution.
+
+### 3-Tier Web Search Fallback & 1B Query Rewriting (`app.py`, `config.py`, `requirements.txt`)
+
+- **Automatic 3-Tier Web Search**: Upgraded chat web search to cascade across **Tavily** (when API Key is configured) → **SearXNG** (self-hosted via `SEARXNG_URL`) → **DuckDuckGo (`ddgs`)** (free, key-less fallback with problematic `wikipedia` backend excluded). Removed the hard Tavily API Key requirement in `/chat` and `/chat/stream`, and exposed `CHAT_SEARCH_MAX_RESULTS` in `config.py`.
+- **1B Context-Aware Query Rewriting**: Added `rewrite_search_query_with_1b()` using the resident 1B model to extract concise search keywords and resolve pronouns across the last 2 turns of conversation, paired with an anti-hallucination digit check that safely falls back to regex normalization.
+
+### Bug Fixes
+
+- Synced `os.environ.pop("TAVILY_API_KEY", None)` when clearing the Tavily API Key in settings and fixed `fallback_key` return logic in `fetch_user_settings_dict()`.
+- Fixed `initSettingsPage()` overwriting server-reported `visionSupported` flags and switched the disabled image upload button to `aria-disabled` so warning toasts remain interactive.
+- Removed an accidental `from torch import chunk` import in `mlx_engine.py`.
+
 ## 2026-11-24 (Version 2.3.0)
 
 ### Structured Long-Term Memory Management System (`memory_manager.py`)
@@ -374,14 +403,16 @@
 
 ## Statistics Summary
 
-  - **Total Updates:** 17 major releases
-  - **Development Period:** July 2025 - November 2026
+  - **Total Updates:** 18 major releases
+  - **Development Period:** July 2025 - December 2026
   - **Key Milestones:**
       - ✅ Live2D Chatbot System (July - August 2025)
       - ✅ RAG Research Report System Integration (December 2025)
       - ✅ Intimacy & Memory Systems (August 2025)
       - ✅ TTS Integration (July - August 2025)
       - ✅ Settings & Theme System (December 2025)
+      - ✅ Zero-LangChain Native RAG & Structured Memory (November 2026)
+      - ✅ Gemma 4 Multimodal Vision, Offline Markdown/KaTeX & 3-Tier Web Search (December 2026)
 
 -----
 
@@ -389,7 +420,7 @@
 
   - **Live2D Co., Ltd.** - For the Hiyori Momose sample model
   - **VOICEVOX Team** - For the open-source TTS engine
-  - **Tavily** - For the web search API
+  - **Tavily / SearXNG / DuckDuckGo (`ddgs`)** - For web search retrieval
   - **Apple MLX & ChromaDB Communities** - For local inference and vector retrieval engines
 
-*For detailed technical documentation, see [README.md](README.md)* *For usage terms, see [TERMS\_OF\_USE.md](https://www.google.com/search?q=TERMS_OF_USE.md)*
+*For detailed technical documentation, see [README.md](README.md)* | *For usage terms, see [TERMS_OF_USE.md](TERMS_OF_USE.md)*

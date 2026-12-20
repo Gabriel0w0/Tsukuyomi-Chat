@@ -5,6 +5,10 @@ import os
 DB_FILE = "memory.db"
 # TTS (文字轉語音) 生成的音檔存放目錄
 AUDIO_DIR = "static/audio"
+# 聊天室聯網搜尋預設抓取筆數
+CHAT_SEARCH_MAX_RESULTS = 5
+# SEARXNG_URL 為 SearXNG 搜尋引擎的 API 位址，預設為本地端的 8080 埠
+SEARXNG_URL = ""
 
 # ==================== LLM 模型設定 (MLX) ====================
 # 預設使用的聊天及研究模型名稱 

@@ -29,6 +29,7 @@ from config import (
 )
 MEMORY_MODEL_ID = getattr(config, "MEMORY_MODEL_ID", "mlx-community/gemma-3-1b-it-4bit")
 MAX_TOKENS = getattr(config, "MAX_TOKENS", 8192)
+CHAT_SEARCH_MAX_RESULTS = int(getattr(config, "CHAT_SEARCH_MAX_RESULTS", 5))
 
 # 從 utils.regex 匯入輔助函數
 from utils.regex import (
@@ -68,15 +69,20 @@ RE_UNCLOSED_THINK = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 
-# 清除任何殘留的孤立標籤（包含 </|channel>、<channel|>、<end_of_turn> 等）
+# 清除任何殘留的孤立標籤（包含 </|channel>、<channel|>、<end_of_turn>、<turn|> 等）
 RE_STRAY_THINK_TAGS = re.compile(
-    r"(?:<[\|\/]*channel[\|\/]*>\s*(?:thought\b)?|<[\|\/]*(?:think|thought)[\|\/]*>|<end_of_turn>|<eos>|<\|eot_id\|>|<\|im_end\|>)",
+    r"(?:<[\|\/]*channel[\|\/]*>\s*(?:thought\b)?|<[\|\/]*(?:think|thought)[\|\/]*>|<end_of_turn>|<turn\|>|<eos>|<\|eot_id\|>|<\|im_end\|>)",
     re.IGNORECASE,
 )
 
 # 識別「詢問月讀醬記不記得使用者個人資訊」的句型，避免開啟搜尋時被無關網頁蓋過記憶
 RE_MEMORY_RECALL_QUERY = re.compile(
     r"(你記得|還記得|知道我|我是誰|我的名字|我叫什麼|我喜歡什麼|我愛吃什麼|我的專題|關於我|我的喜好|我的興趣)",
+    re.IGNORECASE,
+)
+
+_REWRITE_PREFIX_RE = re.compile(
+    r"^\s*(?:搜尋關鍵字|關鍵字|查詢|Query|Search)\s*[:：]\s*",
     re.IGNORECASE,
 )
 
@@ -310,6 +316,7 @@ def append_short_term_history(user_id: str, session: dict, user_msg: str, bot_ms
 async def fetch_user_settings_dict(user_id: str) -> Dict[str, Any]:
     """統一讀取使用者設定，若當前 Session 查無金鑰則自動回退查找資料庫中最新設定的金鑰"""
     def _fetch():
+        fallback_key = os.environ.get("TAVILY_API_KEY", "")
         try:
             with get_db_connection() as conn:
                 c = conn.cursor()
@@ -324,8 +331,7 @@ async def fetch_user_settings_dict(user_id: str) -> Dict[str, Any]:
                 row = c.fetchone()
 
                 # 若當前 user_id 尚無設定紀錄（例如清除 Cookie 後），嘗試從資料庫找最新一筆有效的 tavily_api_key
-                fallback_key = os.environ.get("TAVILY_API_KEY", "")
-                if not row or not (row["tavily_api_key"] or "").strip():
+                if not row:
                     c.execute(
                         """
                         SELECT tavily_api_key FROM user_settings
@@ -338,7 +344,7 @@ async def fetch_user_settings_dict(user_id: str) -> Dict[str, Any]:
                         fallback_key = key_row["tavily_api_key"].strip()
 
                 if row:
-                    resolved_key = (row["tavily_api_key"] or "").strip() or fallback_key
+                    resolved_key = (row["tavily_api_key"] or "").strip()
                     if resolved_key:
                         os.environ["TAVILY_API_KEY"] = resolved_key
                     return {
@@ -358,7 +364,7 @@ async def fetch_user_settings_dict(user_id: str) -> Dict[str, Any]:
         return {
             "theme": "dark",
             "fontSize": 16,
-            "tavilyApiKey": os.environ.get("TAVILY_API_KEY", ""),
+            "tavilyApiKey": fallback_key,
             "smartLLM": RESEARCH_MODEL,
             "smallLLM": CHAT_MODEL,
             "memoryLLM": MEMORY_MODEL_ID,
@@ -511,64 +517,252 @@ def build_chat_messages(session_history: list, user_message: str, system_prompt:
     return messages
 
 
-async def perform_chat_web_search(query: str, api_key: str, max_results: int = 5) -> Tuple[str, List[Dict[str, str]]]:
-    """執行高精準度聯網搜尋（原生 TavilyClient + 查詢淨化 + 相關度過濾）"""
+def _normalize_search_query(query: str) -> str:
+    """淨化中文問句尾綴，避免干擾搜尋引擎斷詞"""
+    normalized_q = re.sub(r"[？?！!。，,]+$", "", query.strip())
+    normalized_q = re.sub(
+        r"(?:是什麼|是幾號|是多少|是誰|在哪裡|在哪|怎麼樣|如何|嗎|呢|啊|吧|是)$",
+        "",
+        normalized_q,
+    ).strip()
+    normalized_q = re.sub(r"([\u4e00-\u9fff]{2,})的([\u4e00-\u9fff]{2,})", r"\1 \2", normalized_q)
+    return normalized_q if len(normalized_q) >= 2 else query.strip()
+
+
+async def rewrite_search_query_with_1b(
+    user_query: str,
+    recent_history: Optional[List[Dict[str, str]]] = None,
+) -> str:
+    """使用常駐 1B 模型將口語提問改寫為精簡搜尋關鍵字（支援指代消解與防搶答降級）"""
+    fallback_query = _normalize_search_query(user_query)
+    raw_q = (user_query or "").strip()
+    if len(raw_q) <= 4:
+        return fallback_query
+
+    context_lines = []
+    if recent_history:
+        for turn in recent_history[-2:]:
+            u = (turn.get("user") or "").strip()[:80]
+            b = (turn.get("bot") or "").strip()[:80]
+            if u:
+                context_lines.append(f"User: {u}")
+            if b:
+                context_lines.append(f"Assistant: {b}")
+
+    history_block = (
+        "近期對話上下文：\n" + "\n".join(context_lines) + "\n\n"
+        if context_lines
+        else ""
+    )
+
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "你是搜尋關鍵字提取器，絕對不要回答問題！"
+                "請只從使用者的提問中提取 2~4 個名詞關鍵字（以空白分隔）。"
+                "若問題包含「它、他、她、這個、那裡」等代名詞，請依據近期對話補全主詞。"
+                "嚴禁給出答案、年份、日期、解釋或標點符號。"
+            ),
+        },
+        {"role": "user", "content": "目前提問：初音未來的生日是幾月幾號？"},
+        {"role": "assistant", "content": "初音未來 生日"},
+        {"role": "user", "content": "目前提問：今天台北的天氣如何？"},
+        {"role": "assistant", "content": "台北 今日天氣"},
+        {
+            "role": "user",
+            "content": "近期對話上下文：\nUser: 請介紹一下 MLX 框架\nAssistant: MLX 是 Apple 推出的機器學習框架～\n\n目前提問：那它的缺點是什麼？",
+        },
+        {"role": "assistant", "content": "Apple MLX 框架 缺點"},
+        {"role": "user", "content": f"{history_block}目前提問：{raw_q}"},
+    ]
+
+    try:
+        rewritten = await _to_thread(
+            memory_model.invoke,
+            messages,
+            max_tokens=32,
+            temperature=0.0,
+        )
+        first_line = next((ln.strip() for ln in (rewritten or "").splitlines() if ln.strip()), "")
+        first_line = _REWRITE_PREFIX_RE.sub("", first_line).strip()
+        first_line = first_line.strip("「」『』\"'`。？！?!")
+
+        # 防搶答保護：若 1B 自己憑空生出原問題裡沒有的數字（如瞎掰年份日期），退回正則淨化
+        orig_digits = set(re.findall(r"\d+", raw_q))
+        new_digits = set(re.findall(r"\d+", first_line))
+        if new_digits - orig_digits:
+            logger.warning(f"[QueryRewrite:1B] 偵測到模型搶答數字 ('{first_line}')，改用正則淨化: '{fallback_query}'")
+            return fallback_query
+
+        if 2 <= len(first_line) <= 40:
+            logger.info(f"[QueryRewrite:1B] '{raw_q}' -> '{first_line}'")
+            return first_line
+    except Exception as e:
+        logger.warning(f"[QueryRewrite:1B] 改寫失敗，降級使用正則淨化: {e}")
+
+    return fallback_query
+
+
+def _format_search_results(
+    items: List[Dict[str, str]],
+    direct_answer: str = "",
+) -> Tuple[str, List[Dict[str, str]]]:
+    context_parts = []
+    sources = []
+
+    if direct_answer:
+        context_parts.append(f"[搜尋引擎摘要結論]\n{direct_answer}")
+
+    for idx, item in enumerate(items, 1):
+        title = (item.get("title") or f"來源 {idx}").strip()
+        content = (item.get("content") or "").strip()
+        url = (item.get("url") or "").strip()
+        if content:
+            context_parts.append(f"[{idx}] 標題：{title}\n內容：{content}")
+        if url:
+            sources.append({"title": title, "url": url})
+
+    return "\n\n".join(context_parts), sources
+
+
+def _search_via_tavily(search_query: str, api_key: str, max_results: int) -> Tuple[str, List[Dict[str, str]]]:
+    from tavily import TavilyClient
+
+    client = TavilyClient(api_key=api_key)
+    raw_res = client.search(
+        query=search_query,
+        search_depth="advanced",
+        max_results=max_results,
+        include_answer=True,
+    )
+    items = raw_res.get("results", []) if isinstance(raw_res, dict) else (raw_res if isinstance(raw_res, list) else [])
+    direct_answer = (raw_res.get("answer") or "").strip() if isinstance(raw_res, dict) else ""
+
+    dict_items = [it for it in items if isinstance(it, dict)]
+    dict_items.sort(key=lambda x: float(x.get("score") or 0.0), reverse=True)
+    relevant_items = [it for it in dict_items if float(it.get("score") or 0.0) >= 0.42]
+    if not relevant_items and dict_items:
+        relevant_items = dict_items[:2]
+
+    return _format_search_results(relevant_items, direct_answer)
+
+
+def _search_via_searxng(search_query: str, base_url: str, max_results: int) -> Tuple[str, List[Dict[str, str]]]:
+    import urllib.parse
+    import urllib.request
+
+    params = urllib.parse.urlencode({
+        "q": search_query,
+        "format": "json",
+        "language": "zh-TW",
+    })
+    url = f"{base_url.rstrip('/')}/search?{params}"
+    req = urllib.request.Request(url, headers={"User-Agent": "TsukuyomiChat/1.0"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+
+    raw_items = data.get("results", [])[:max_results]
+    normalized = [
+        {
+            "title": it.get("title", ""),
+            "content": it.get("content", ""),
+            "url": it.get("url", ""),
+        }
+        for it in raw_items
+        if isinstance(it, dict)
+    ]
+    return _format_search_results(normalized)
+
+def _search_via_duckduckgo(search_query: str, max_results: int) -> Tuple[str, List[Dict[str, str]]]:
+    try:
+        from ddgs import DDGS
+    except ImportError:
+        from duckduckgo_search import DDGS
+
+    raw_items = []
+    # 明確排除會亂拼 tzh.wikipedia.org / wt.wikipedia.org 的 wikipedia 引擎
+    backends = ("yahoo,startpage,mojeek,duckduckgo", "auto")
+    with DDGS() as ddgs:
+        for b in backends:
+            try:
+                raw_items = list(
+                    ddgs.text(
+                        search_query,
+                        region="tw-tzh",
+                        max_results=max_results,
+                        backend=b,
+                    )
+                )
+                if raw_items:
+                    break
+            except TypeError:
+                # 舊版 duckduckgo_search 不支援 backend 參數時的降級
+                raw_items = list(ddgs.text(search_query, region="wt-wt", max_results=max_results))
+                if raw_items:
+                    break
+            except Exception as e:
+                logger.warning(f"[WebSearch:DuckDuckGo] backend={b} 查詢失敗: {e}")
+
+    if not raw_items:
+        logger.warning(f"[WebSearch:DuckDuckGo] '{search_query}' 回傳 0 筆結果")
+        return "", []
+
+    normalized = [
+        {
+            "title": it.get("title", ""),
+            "content": it.get("body") or it.get("snippet") or "",
+            "url": it.get("href") or it.get("url") or "",
+        }
+        for it in raw_items
+        if isinstance(it, dict)
+    ]
+    return _format_search_results(normalized)
+
+async def perform_chat_web_search(
+    query: str,
+    api_key: str,
+    max_results: Optional[int] = None,
+    recent_history: Optional[List[Dict[str, str]]] = None,
+) -> Tuple[str, List[Dict[str, str]]]:
+    """三層聯網搜尋引擎：1B 關鍵字改寫 -> Tavily (有 Key) -> SearXNG (有設定) -> DuckDuckGo (免費免 Key 備援)"""
+    limit = max(1, int(max_results if max_results is not None else CHAT_SEARCH_MAX_RESULTS))
+    search_query = await rewrite_search_query_with_1b(query, recent_history)
+
     def _search():
+        clean_key = (api_key or os.environ.get("TAVILY_API_KEY") or "").strip()
+        searxng_url = (getattr(config, "SEARXNG_URL", "") or os.environ.get("SEARXNG_URL", "")).strip()
+
+        # 1. 優先使用 Tavily
+        if clean_key:
+            try:
+                ctx, srcs = _search_via_tavily(search_query, clean_key, limit)
+                if ctx:
+                    logger.info(f"[WebSearch:Tavily] '{search_query}' -> 命中 {len(srcs)} 筆")
+                    return ctx, srcs
+            except Exception as e:
+                logger.warning(f"[WebSearch:Tavily] 失敗，嘗試降級備援: {e}")
+
+        # 2. 次優先：本機／自架 SearXNG
+        if searxng_url:
+            try:
+                ctx, srcs = _search_via_searxng(search_query, searxng_url, limit)
+                if ctx:
+                    logger.info(f"[WebSearch:SearXNG] '{search_query}' -> 命中 {len(srcs)} 筆")
+                    return ctx, srcs
+            except Exception as e:
+                logger.warning(f"[WebSearch:SearXNG] 失敗，嘗試降級至 DuckDuckGo: {e}")
+
+        # 3. 最終免費免 Key 備援：DuckDuckGo
         try:
-            clean_key = (api_key or os.environ.get("TAVILY_API_KEY") or "").strip()
-            if not clean_key:
-                return "", []
-
-            # 1. 淨化中文問句尾綴，避免「的...是?」干擾 Tavily 斷詞（例如：「初音未來的生日是?」->「初音未來 生日」）
-            normalized_q = re.sub(r"[？?！!。，,]+$", "", query.strip())
-            normalized_q = re.sub(r"(?:是什麼|是幾號|是多少|是誰|在哪裡|在哪|怎麼樣|如何|嗎|呢|啊|吧|是)$", "", normalized_q).strip()
-            normalized_q = re.sub(r"([\u4e00-\u9fff]{2,})的([\u4e00-\u9fff]{2,})", r"\1 \2", normalized_q)
-            search_query = normalized_q if len(normalized_q) >= 2 else query.strip()
-
-            from tavily import TavilyClient
-            client = TavilyClient(api_key=clean_key)
-            raw_res = client.search(
-                query=search_query,
-                search_depth="advanced",
-                max_results=max_results,
-                include_answer=True,
-            )
-
-            items = raw_res.get("results", []) if isinstance(raw_res, dict) else (raw_res if isinstance(raw_res, list) else [])
-            direct_answer = (raw_res.get("answer") or "").strip() if isinstance(raw_res, dict) else ""
-
-            # 2. 依 Tavily 相關度分數由高到低排序，過濾掉誤中單字的低分雜訊（如 score < 0.42）
-            dict_items = [it for it in items if isinstance(it, dict)]
-            dict_items.sort(key=lambda x: float(x.get("score") or 0.0), reverse=True)
-            relevant_items = [it for it in dict_items if float(it.get("score") or 0.0) >= 0.42]
-
-            # 若全部低於門檻，僅保留最高分的前 2 筆作為保底
-            if not relevant_items and dict_items:
-                relevant_items = dict_items[:2]
-
-            context_parts = []
-            sources = []
-
-            if direct_answer:
-                context_parts.append(f"[搜尋引擎摘要結論]\n{direct_answer}")
-
-            for idx, item in enumerate(relevant_items, 1):
-                title = item.get("title") or f"來源 {idx}"
-                content = (item.get("content") or "").strip()
-                url = (item.get("url") or "").strip()
-                if content:
-                    context_parts.append(f"[{idx}] 標題：{title}\n內容：{content}")
-                if url:
-                    sources.append({"title": title, "url": url})
-
-            logger.info(
-                f"[Chat WebSearch] 原始查詢='{query}' -> 淨化查詢='{search_query}' | "
-                f"命中 {len(relevant_items)}/{len(dict_items)} 筆高相關結果"
-            )
-            return "\n\n".join(context_parts), sources
+            ctx, srcs = _search_via_duckduckgo(search_query, limit)
+            if ctx:
+                logger.info(f"[WebSearch:DuckDuckGo] '{search_query}' -> 命中 {len(srcs)} 筆")
+                return ctx, srcs
         except Exception as e:
-            logger.error(f"[Chat WebSearch] 搜尋失敗: {e}")
-            return "", []
+            logger.error(f"[WebSearch:DuckDuckGo] 備援搜尋失敗: {e}")
+
+        return "", []
 
     return await _to_thread(_search)
 
@@ -734,6 +928,9 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
         for m in (retrieved_memories["core"] + retrieved_memories["recalled"])
     ]
 
+    history = get_short_term_history(user_id)
+    last_bot_msg = history[-1]["bot"] if history else ""
+
     search_context = ""
     search_sources: List[Dict[str, str]] = []
     search_warning = None
@@ -743,13 +940,14 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
             logger.info(f"[Chat] 偵測到個人記憶詢問 ('{user_message}')，自動略過網路搜尋以優先讀取長期記憶")
         else:
             tavily_key = user_settings["tavilyApiKey"]
-            if not tavily_key:
-                search_warning = "尚未設定 Tavily API Key，已改用一般對話回覆（請至右上角「設定」填寫）"
-            else:
-                logger.info(f"[Chat] 使用者 {user_id} 啟用聯網搜尋: {user_message}")
-                search_context, search_sources = await perform_chat_web_search(user_message, tavily_key)
-                if not search_context:
-                    search_warning = "聯網搜尋未找到相關結果，已使用一般對話回覆"
+            logger.info(f"[Chat] 使用者 {user_id} 啟用聯網搜尋: {user_message}")
+            search_context, search_sources = await perform_chat_web_search(
+                user_message,
+                tavily_key,
+                recent_history=history,
+            )
+            if not search_context:
+                search_warning = "聯網搜尋未找到相關結果，已使用一般對話回覆"
 
     local_rag_context = ""
     local_rag_sources: List[Dict[str, str]] = []
@@ -807,8 +1005,6 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
     else:
         llm_user_input = user_message
 
-    history = get_short_term_history(user_id)
-    last_bot_msg = history[-1]["bot"] if history else ""
     messages = build_chat_messages(history, llm_user_input, system_prompt)
 
     thinking_text, bot_reply = await call_llm(messages, images=images if images else None)
@@ -887,6 +1083,9 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
         for m in (retrieved_memories["core"] + retrieved_memories["recalled"])
     ]
 
+    history = get_short_term_history(user_id)
+    last_bot_msg = history[-1]["bot"] if history else ""
+
     search_context = ""
     search_sources: List[Dict[str, str]] = []
     search_warning = None
@@ -896,13 +1095,14 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
             logger.info(f"[Chat Stream] 偵測到個人記憶詢問 ('{user_message}')，自動略過網路搜尋以優先讀取長期記憶")
         else:
             tavily_key = user_settings["tavilyApiKey"]
-            if not tavily_key:
-                search_warning = "尚未設定 Tavily API Key，已改用一般對話回覆（請至右上角「設定」填寫）"
-            else:
-                logger.info(f"[Chat Stream] 使用者 {user_id} 啟用聯網搜尋: {user_message}")
-                search_context, search_sources = await perform_chat_web_search(user_message, tavily_key)
-                if not search_context:
-                    search_warning = "聯網搜尋未找到相關結果，已使用一般對話回覆"
+            logger.info(f"[Chat Stream] 使用者 {user_id} 啟用聯網搜尋: {user_message}")
+            search_context, search_sources = await perform_chat_web_search(
+                user_message,
+                tavily_key,
+                recent_history=history,
+            )
+            if not search_context:
+                search_warning = "聯網搜尋未找到相關結果，已使用一般對話回覆"
 
     local_rag_context = ""
     local_rag_sources: List[Dict[str, str]] = []
@@ -960,8 +1160,6 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
     else:
         llm_user_input = user_message
 
-    history = get_short_term_history(user_id)
-    last_bot_msg = history[-1]["bot"] if history else ""
     messages = build_chat_messages(history, llm_user_input, system_prompt)
 
     all_sources = local_rag_sources + search_sources
@@ -1347,6 +1545,8 @@ async def save_settings(request: Request, settings_data: SettingsUpdateRequest):
             )
             if final_tavily_key:
                 os.environ["TAVILY_API_KEY"] = final_tavily_key
+            else:
+                os.environ.pop("TAVILY_API_KEY", None)
 
             c.execute(
                 """
