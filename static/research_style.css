@@ -4099,3 +4099,146 @@ body.light-theme .inference-stat-label {
 body.light-theme .inference-stat-value {
   color: #18181b;
 }
+
+/* ========== 22. Thinking Level 切換選單 ========== */
+.thinking-level-wrapper {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.thinking-level-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.thinking-level-btn i {
+  color: #a78bfa;
+}
+
+.thinking-level-btn:hover {
+  color: var(--text-primary);
+  border-color: rgba(167, 139, 250, 0.45);
+}
+
+.thinking-level-btn.is-deep {
+  color: #e9d5ff;
+  border-color: rgba(167, 139, 250, 0.65);
+  background: rgba(139, 92, 246, 0.16);
+}
+
+.thinking-level-popover {
+  position: absolute;
+  bottom: calc(100% + 16px);
+  right: 0;
+  left: auto;
+  width: 300px;
+  max-width: calc(100vw - 32px);
+  padding: 12px;
+  border-radius: 16px;
+  background: #18181b;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.thinking-level-popover.hidden {
+  display: none;
+}
+
+.thinking-popover-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px 4px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: #f4f4f5;
+}
+
+.thinking-popover-header i {
+  color: #a78bfa;
+}
+
+.thinking-option-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: #232327;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.thinking-option-item:hover {
+  background: #2c2c32;
+}
+
+.thinking-option-item.selected {
+  background: #26262c;
+  border-color: rgba(167, 139, 250, 0.4);
+}
+
+.thinking-option-title {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: #f4f4f5;
+  margin-bottom: 2px;
+}
+
+.thinking-option-desc {
+  font-size: 0.78rem;
+  color: #a1a1aa;
+}
+
+.thinking-option-check {
+  color: #a78bfa;
+  font-size: 0.9rem;
+  opacity: 0;
+  flex-shrink: 0;
+}
+
+.thinking-option-item.selected .thinking-option-check {
+  opacity: 1;
+}
+
+/* 淺色主題相容 */
+body.light-theme .thinking-level-popover {
+  background: #ffffff;
+  border-color: rgba(0, 0, 0, 0.1);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.14);
+}
+
+body.light-theme .thinking-popover-header,
+body.light-theme .thinking-option-title {
+  color: #18181b;
+}
+
+body.light-theme .thinking-option-item {
+  background: #f4f4f5;
+}
+
+body.light-theme .thinking-option-item:hover {
+  background: #e4e4e7;
+}
+
+body.light-theme .thinking-option-desc {
+  color: #71717a;
+}

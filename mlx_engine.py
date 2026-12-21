@@ -365,6 +365,12 @@ class MLXChatModel:
         name = f"{self.model_name_or_path} {self.actual_model_id}".lower()
         return "gemma-4" in name or "gemma_4" in name
 
+    def _resolve_thinking_flag(self, enable_thinking: Optional[bool]) -> Optional[bool]:
+        """非 CoT 模型回傳 None（不傳參數）；CoT 模型預設 True，並接受外部覆寫 True/False"""
+        if not self._wants_thinking_mode():
+            return None
+        return True if enable_thinking is None else bool(enable_thinking)
+
     @staticmethod
     def _truncate_at_stop_strings(text: str) -> str:
         """一旦出現對話結束控制符，立即截斷後續所有腦補內容與重複標籤"""
@@ -424,15 +430,15 @@ class MLXChatModel:
         return merged_msgs
 
     def _apply_template_safe(
-        self, host: Any, msgs: List[Dict[str, Any]], use_thinking: bool
+        self, host: Any, msgs: List[Dict[str, Any]], use_thinking: Optional[bool]
     ) -> str:
-        """安全套用 Chat Template，支援 Gemma 4 的 enable_thinking 與舊版自動降級"""
+        """安全套用 Chat Template，支援 Gemma 4 的 enable_thinking (True/False) 與舊版自動降級"""
         kwargs: Dict[str, Any] = {
             "tokenize": False,
             "add_generation_prompt": True,
         }
-        if use_thinking:
-            kwargs["enable_thinking"] = True
+        if use_thinking is not None:
+            kwargs["enable_thinking"] = use_thinking
 
         for candidate_msgs in (msgs, self._merge_system_messages(msgs)):
             try:
@@ -449,14 +455,18 @@ class MLXChatModel:
         return "\n".join(f"{m['role']}: {m['content']}" for m in msgs) + "\nassistant: "
 
     def _format_messages(
-        self, messages: Union[str, List[Dict[str, str]], List[Any]]
+        self,
+        messages: Union[str, List[Dict[str, str]], List[Any]],
+        enable_thinking: Optional[bool] = None,
     ) -> str:
         """將純文字對話訊息轉換為 Chat Template 字串"""
         chat_msgs = self._normalize_messages(messages)
 
         if hasattr(self.tokenizer, "apply_chat_template"):
             return self._apply_template_safe(
-                self.tokenizer, chat_msgs, use_thinking=self._wants_thinking_mode()
+                self.tokenizer,
+                chat_msgs,
+                use_thinking=self._resolve_thinking_flag(enable_thinking),
             )
 
         return (
@@ -468,11 +478,12 @@ class MLXChatModel:
         self,
         messages: Union[str, List[Dict[str, str]], List[Any]],
         num_images: int,
+        enable_thinking: Optional[bool] = None,
     ) -> str:
-        """為多模態視覺輸入套用含圖片佔位符的 Chat Template（兼容 Gemma 3 / Gemma 4 CoT）"""
-        use_thinking = self._wants_thinking_mode()
+        """為多模態視覺輸入套用含圖片佔位符的 Chat Template（兼容 Gemma 3 / Gemma 4 CoT 開關）"""
+        use_thinking = self._resolve_thinking_flag(enable_thinking)
         if num_images <= 0:
-            return self._format_messages(messages)
+            return self._format_messages(messages, enable_thinking=enable_thinking)
 
         chat_msgs = self._normalize_messages(messages)
 
@@ -480,14 +491,14 @@ class MLXChatModel:
         if BACKEND == "mlx" and HAS_MLX_VLM and self.processor is not None:
             cfg = self.vlm_config or getattr(self.model, "config", None)
             vlm_tpl_kwargs: Dict[str, Any] = {"num_images": num_images}
-            if use_thinking:
+            if use_thinking is not None:
                 try:
                     tpl_params = inspect.signature(vlm_apply_chat_template).parameters
                     if "enable_thinking" in tpl_params or any(
                         p.kind == inspect.Parameter.VAR_KEYWORD
                         for p in tpl_params.values()
                     ):
-                        vlm_tpl_kwargs["enable_thinking"] = True
+                        vlm_tpl_kwargs["enable_thinking"] = use_thinking
                 except (TypeError, ValueError):
                     pass
 
@@ -539,6 +550,7 @@ class MLXChatModel:
         temperature: Optional[float] = None,
         top_p: Optional[float] = None,
         images: Optional[List[str]] = None,
+        enable_thinking: Optional[bool] = None,
     ) -> str:
         """同步單次推論（支援純文字與多模態圖片，並在 <end_of_turn> 精準停止）"""
         chunks = list(
@@ -548,6 +560,7 @@ class MLXChatModel:
                 temperature=temperature,
                 top_p=top_p,
                 images=images,
+                enable_thinking=enable_thinking,
             )
         )
         return self._truncate_at_stop_strings("".join(chunks)).strip()
@@ -560,6 +573,7 @@ class MLXChatModel:
         top_p: Optional[float] = None,
         images: Optional[List[str]] = None,
         stop_event: Optional[threading.Event] = None,
+        enable_thinking: Optional[bool] = None,
     ) -> Iterator[str]:
         """跨平台逐字串流推論（自動依模型能力處理純文字／視覺多模態，支援即時中斷）"""
         pil_images = decode_base64_images(images)
@@ -569,9 +583,9 @@ class MLXChatModel:
             )
 
         prompt = (
-            self._format_vlm_prompt(messages, len(pil_images))
+            self._format_vlm_prompt(messages, len(pil_images), enable_thinking=enable_thinking)
             if self.is_vlm
-            else self._format_messages(messages)
+            else self._format_messages(messages, enable_thinking=enable_thinking)
         )
         temp = self.default_temperature if temperature is None else temperature
         tp = self.default_top_p if top_p is None else top_p

@@ -1031,6 +1031,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.activeTypeWriterTimer = null;
       this.abortController = null;
       this.pendingImages = [];
+      this.thinkingLevel = localStorage.getItem('tsukuyomi_thinking_level') || 'auto';
 
       this.chatHistory = document.querySelector('.chat-history');
       this.chatMessages = document.getElementById('chat-messages');
@@ -1043,6 +1044,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.imagePreviewBar = document.getElementById('chatImagePreviewBar');
       this.imageUploadInput = document.getElementById('imageUpload');
       this.quickUploadImageBtn = document.getElementById('quickUploadImageBtn');
+      this.thinkingBtn = document.getElementById('thinkingLevelBtn');
+      this.thinkingLabel = document.getElementById('thinkingLevelLabel');
+      this.thinkingPopover = document.getElementById('thinkingLevelPopover');
 
       this.initEventListeners();
       this.renderSidebar();
@@ -1194,6 +1198,49 @@ function updateChatModelBadge(modelName, syncVision = true) {
           );
         });
       }
+      // Thinking Level 切換選單 (Instant / Auto / Deep Thinking)
+      const updateThinkingUI = (level) => {
+        const labels = { instant: 'Instant', auto: 'Auto', deep: 'Deep Thinking' };
+        this.thinkingLevel = labels[level] ? level : 'auto';
+        localStorage.setItem('tsukuyomi_thinking_level', this.thinkingLevel);
+
+        if (this.thinkingLabel) {
+          this.thinkingLabel.textContent = labels[this.thinkingLevel];
+        }
+        this.thinkingBtn?.classList.toggle('is-deep', this.thinkingLevel === 'deep');
+        this.thinkingBtn?.classList.toggle('is-instant', this.thinkingLevel === 'instant');
+
+        this.thinkingPopover?.querySelectorAll('.thinking-option-item').forEach(item => {
+          item.classList.toggle('selected', item.dataset.level === this.thinkingLevel);
+        });
+      };
+
+      updateThinkingUI(this.thinkingLevel);
+
+      this.thinkingBtn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.thinkingPopover?.classList.toggle('hidden');
+      });
+
+      this.thinkingPopover?.querySelectorAll('.thinking-option-item').forEach(item => {
+        item.addEventListener('click', (e) => {
+          e.stopPropagation();
+          updateThinkingUI(item.dataset.level);
+          this.thinkingPopover?.classList.add('hidden');
+        });
+      });
+
+      document.addEventListener('click', (e) => {
+        if (!e.target.closest('.thinking-level-wrapper')) {
+          this.thinkingPopover?.classList.add('hidden');
+        }
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          this.thinkingPopover?.classList.add('hidden');
+        }
+      });
 
       // 圖片入口 1：「+」選單點擊上傳圖片
       this.quickUploadImageBtn?.addEventListener('click', (e) => {
@@ -1738,7 +1785,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
             use_search: this.useWebSearch,
             use_local_rag: activeFiles.length > 0,
             active_files: activeFiles,
-            regenerate: isRegenerate
+            regenerate: isRegenerate,
+            thinking_level: this.thinkingLevel
           })
         });
 

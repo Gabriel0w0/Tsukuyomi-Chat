@@ -236,9 +236,44 @@
                 </div>
               </div>
 
+              <div class="thinking-level-wrapper">
+                <button type="button" id="thinkingLevelBtn" class="toolbar-pill-btn thinking-level-btn" title="切換思考模式 (Thinking Level)">
+                  <i class="fa-solid fa-brain"></i>
+                  <span id="thinkingLevelLabel">Auto</span>
+                </button>
+
+                <div id="thinkingLevelPopover" class="thinking-level-popover hidden" role="menu">
+                  <div class="thinking-popover-header">
+                    <i class="fa-solid fa-brain"></i>
+                    <span>Thinking Level</span>
+                  </div>
+                  <button type="button" class="thinking-option-item" data-level="instant">
+                    <div class="thinking-option-text">
+                      <div class="thinking-option-title">Instant</div>
+                      <div class="thinking-option-desc">快速回覆</div>
+                    </div>
+                    <i class="fa-solid fa-check thinking-option-check"></i>
+                  </button>
+                  <button type="button" class="thinking-option-item" data-level="auto">
+                    <div class="thinking-option-text">
+                      <div class="thinking-option-title">Auto</div>
+                      <div class="thinking-option-desc">依任務需求選擇推理模式</div>
+                    </div>
+                    <i class="fa-solid fa-check thinking-option-check"></i>
+                  </button>
+                  <button type="button" class="thinking-option-item" data-level="deep">
+                    <div class="thinking-option-text">
+                      <div class="thinking-option-title">Deep Thinking</div>
+                      <div class="thinking-option-desc">處理複雜問題</div>
+                    </div>
+                    <i class="fa-solid fa-check thinking-option-check"></i>
+                  </button>
+                </div>
+              </div>
               <button id="webSearchToggleBtn" class="icon-btn" title="開啟聯網搜尋" type="button">
                 <i class="fa-solid fa-globe"></i>
               </button>
+              
               <button id="voiceInputBtn" class="icon-btn" title="語音輸入" type="button">
                 <i class="fa fa-microphone"></i>
               </button>

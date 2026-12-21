@@ -1,5 +1,7 @@
 # 🌙 Tsukuyomi Chat (月讀醬) — An AI Companion with Personality, Memory, and Knowledge.
 
+**English** | [繁體中文](README_zh-TW.md)
+
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.143%2B-009688?logo=fastapi&logoColor=white)
 ![Apple Silicon MLX](https://img.shields.io/badge/Apple_Silicon-MLX_Metal-black?logo=apple&logoColor=white)

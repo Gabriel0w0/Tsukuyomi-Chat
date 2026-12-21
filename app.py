@@ -87,11 +87,41 @@ _REWRITE_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
+_PRONOUN_RE = re.compile(r"(它|他|她|這個|那個|這些|那些|那裡|那邊|這間|那間|這家|那家)")
+
 DEFAULT_IMAGE_PROMPT = "請幫我看看這張圖片的內容。"
 
 
 def is_pure_memory_recall_query(user_message: str) -> bool:
     return bool(RE_MEMORY_RECALL_QUERY.search(user_message))
+
+
+RE_COMPLEX_REASONING = re.compile(
+    r"(為什麼|怎麼做|如何實作|推導|證明|演算法|複雜度|比較|分析|除錯|debug|error|bug|程式碼|code|公式|積分|微分|機率|矩陣|架構|設計|步驟|翻譯|總結|寫一篇|幫我寫|解釋)",
+    re.IGNORECASE,
+)
+
+
+def _resolve_enable_thinking(
+    thinking_level: str,
+    user_message: str,
+    has_images: bool = False,
+    has_rag: bool = False,
+    has_search: bool = False,
+) -> bool:
+    level = (thinking_level or "auto").strip().lower()
+    if level == "instant":
+        return False
+    if level == "deep":
+        return True
+
+    # Auto 模式：附圖、RAG、聯網、長提問、含程式碼符號或推理關鍵字時自動開啟思考
+    msg = (user_message or "").strip()
+    if has_images or has_rag or has_search:
+        return True
+    if len(msg) >= 40 or "```" in msg or RE_COMPLEX_REASONING.search(msg):
+        return True
+    return False
 
 
 def _is_valid_model_id(model_str: Optional[str]) -> bool:
@@ -176,6 +206,7 @@ class ChatPayload(BaseModel):
     use_local_rag: bool = True
     active_files: Optional[List[str]] = None
     regenerate: bool = False
+    thinking_level: str = "auto"  # "instant" | "auto" | "deep"
 
 
 class IntimacyUpdatePayload(BaseModel):
@@ -535,42 +566,35 @@ async def rewrite_search_query_with_1b(
     user_query: str,
     recent_history: Optional[List[Dict[str, str]]] = None,
 ) -> str:
-    """使用常駐 1B 模型將口語提問改寫為精簡搜尋關鍵字（支援指代消解與防搶答降級）"""
+    """預設使用精準正則淨化；僅在問題含代名詞且有近期對話時，才用 1B 做指代消解"""
     fallback_query = _normalize_search_query(user_query)
     raw_q = (user_query or "").strip()
-    if len(raw_q) <= 4:
+
+    # 沒有代名詞或沒有上下文時，直接用正則淨化（0 延遲、零幻覺）
+    if len(raw_q) <= 4 or not recent_history or not _PRONOUN_RE.search(raw_q):
+        logger.info(f"[QueryRewrite:Regex] '{raw_q}' -> '{fallback_query}'")
         return fallback_query
 
     context_lines = []
-    if recent_history:
-        for turn in recent_history[-2:]:
-            u = (turn.get("user") or "").strip()[:80]
-            b = (turn.get("bot") or "").strip()[:80]
-            if u:
-                context_lines.append(f"User: {u}")
-            if b:
-                context_lines.append(f"Assistant: {b}")
+    for turn in recent_history[-2:]:
+        u = (turn.get("user") or "").strip()[:80]
+        b = (turn.get("bot") or "").strip()[:80]
+        if u:
+            context_lines.append(f"User: {u}")
+        if b:
+            context_lines.append(f"Assistant: {b}")
 
-    history_block = (
-        "近期對話上下文：\n" + "\n".join(context_lines) + "\n\n"
-        if context_lines
-        else ""
-    )
+    history_block = "近期對話上下文：\n" + "\n".join(context_lines) + "\n\n"
 
     messages = [
         {
             "role": "system",
             "content": (
                 "你是搜尋關鍵字提取器，絕對不要回答問題！"
-                "請只從使用者的提問中提取 2~4 個名詞關鍵字（以空白分隔）。"
-                "若問題包含「它、他、她、這個、那裡」等代名詞，請依據近期對話補全主詞。"
-                "嚴禁給出答案、年份、日期、解釋或標點符號。"
+                "請依據近期對話補全提問中的代名詞主詞，只輸出 2~4 個名詞關鍵字（以空白分隔）。"
+                "嚴禁給出答案、否定詞（如「沒有」）、年份、日期或標點符號。"
             ),
         },
-        {"role": "user", "content": "目前提問：初音未來的生日是幾月幾號？"},
-        {"role": "assistant", "content": "初音未來 生日"},
-        {"role": "user", "content": "目前提問：今天台北的天氣如何？"},
-        {"role": "assistant", "content": "台北 今日天氣"},
         {
             "role": "user",
             "content": "近期對話上下文：\nUser: 請介紹一下 MLX 框架\nAssistant: MLX 是 Apple 推出的機器學習框架～\n\n目前提問：那它的缺點是什麼？",
@@ -590,11 +614,10 @@ async def rewrite_search_query_with_1b(
         first_line = _REWRITE_PREFIX_RE.sub("", first_line).strip()
         first_line = first_line.strip("「」『』\"'`。？！?!")
 
-        # 防搶答保護：若 1B 自己憑空生出原問題裡沒有的數字（如瞎掰年份日期），退回正則淨化
         orig_digits = set(re.findall(r"\d+", raw_q))
         new_digits = set(re.findall(r"\d+", first_line))
-        if new_digits - orig_digits:
-            logger.warning(f"[QueryRewrite:1B] 偵測到模型搶答數字 ('{first_line}')，改用正則淨化: '{fallback_query}'")
+        if (new_digits - orig_digits) or ("沒有" in first_line and "沒有" not in raw_q):
+            logger.warning(f"[QueryRewrite:1B] 偵測到模型搶答 ('{first_line}')，退回正則淨化: '{fallback_query}'")
             return fallback_query
 
         if 2 <= len(first_line) <= 40:
@@ -683,28 +706,47 @@ def _search_via_duckduckgo(search_query: str, max_results: int) -> Tuple[str, Li
     except ImportError:
         from duckduckgo_search import DDGS
 
-    raw_items = []
-    # 明確排除會亂拼 tzh.wikipedia.org / wt.wikipedia.org 的 wikipedia 引擎
-    backends = ("yahoo,startpage,mojeek,duckduckgo", "auto")
-    with DDGS() as ddgs:
-        for b in backends:
+    raw_items: List[Dict[str, Any]] = []
+    seen_urls = set()
+
+    # 移除易抓歪的 wikipedia；優先使用較易命中的網頁引擎，累積到足夠筆數才停
+    attempts = (
+        ("yahoo,startpage,mojeek", "tw-zh"),
+        ("duckduckgo", "tw-zh"),
+        ("duckduckgo", "wt-wt"),
+    )
+
+    with DDGS(timeout=10) as ddgs:
+        for backend, reg in attempts:
+            if len(raw_items) >= max_results:
+                break
             try:
-                raw_items = list(
+                batch = list(
                     ddgs.text(
                         search_query,
-                        region="tw-tzh",
+                        region=reg,
                         max_results=max_results,
-                        backend=b,
+                        backend=backend,
                     )
                 )
-                if raw_items:
-                    break
+                for it in batch:
+                    if not isinstance(it, dict):
+                        continue
+                    url = it.get("href") or it.get("url") or ""
+                    if url and url in seen_urls:
+                        continue
+                    if url:
+                        seen_urls.add(url)
+                    raw_items.append(it)
+                if batch:
+                    logger.info(f"[WebSearch:DDGS] backend={backend} ({reg}) 命中 {len(batch)} 筆（累計 {len(raw_items)} 筆）")
             except TypeError:
-                raw_items = list(ddgs.text(search_query, region="wt-wt", max_results=max_results))
+                batch = list(ddgs.text(search_query, region="wt-wt", max_results=max_results))
+                raw_items.extend(it for it in batch if isinstance(it, dict))
                 if raw_items:
                     break
             except Exception as e:
-                logger.warning(f"[WebSearch:DuckDuckGo] backend={b} 查詢失敗: {e}")
+                logger.warning(f"[WebSearch:DDGS] backend={backend} ({reg}) 查詢失敗: {e}")
 
     if not raw_items:
         logger.warning(f"[WebSearch:DuckDuckGo] '{search_query}' 回傳 0 筆結果")
@@ -716,8 +758,7 @@ def _search_via_duckduckgo(search_query: str, max_results: int) -> Tuple[str, Li
             "content": it.get("body") or it.get("snippet") or "",
             "url": it.get("href") or it.get("url") or "",
         }
-        for it in raw_items
-        if isinstance(it, dict)
+        for it in raw_items[:max_results]
     ]
     return _format_search_results(normalized)
 
@@ -728,7 +769,7 @@ async def perform_chat_web_search(
     max_results: Optional[int] = None,
     recent_history: Optional[List[Dict[str, str]]] = None,
 ) -> Tuple[str, List[Dict[str, str]]]:
-    """三層聯網搜尋引擎：1B 關鍵字改寫 -> Tavily (有 Key) -> SearXNG (有設定) -> DuckDuckGo (免費免 Key 備援)"""
+    """三層聯網搜尋引擎：正則/1B 查詢改寫 -> Tavily (有 Key) -> SearXNG (有設定) -> DDGS (免費免 Key 備援)"""
     limit = max(1, int(max_results if max_results is not None else CHAT_SEARCH_MAX_RESULTS))
     search_query = await rewrite_search_query_with_1b(query, recent_history)
 
@@ -754,9 +795,9 @@ async def perform_chat_web_search(
                     logger.info(f"[WebSearch:SearXNG] '{search_query}' -> 命中 {len(srcs)} 筆")
                     return ctx, srcs
             except Exception as e:
-                logger.warning(f"[WebSearch:SearXNG] 失敗，嘗試降級至 DuckDuckGo: {e}")
+                logger.warning(f"[WebSearch:SearXNG] 失敗，嘗試降級至 DDGS: {e}")
 
-        # 3. 最終免費免 Key 備援：DuckDuckGo
+        # 3. 最終免費免 Key 備援：DDGS
         try:
             ctx, srcs = _search_via_duckduckgo(search_query, limit)
             if ctx:
@@ -847,9 +888,18 @@ def _count_tokens_safe(model_obj: Any, text: str) -> int:
     return max(1, int(cjk_chars * 1.2 + other_words))
 
 
-async def call_llm(messages: list, images: Optional[List[str]] = None) -> Tuple[str, str]:
+async def call_llm(
+    messages: list,
+    images: Optional[List[str]] = None,
+    enable_thinking: Optional[bool] = None,
+) -> Tuple[str, str]:
     try:
-        raw_reply = await _to_thread(chat_model.invoke, messages, images=images)
+        raw_reply = await _to_thread(
+            chat_model.invoke,
+            messages,
+            images=images,
+            enable_thinking=enable_thinking,
+        )
         return extract_thinking_and_reply(raw_reply)
     except Exception as e:
         logger.error(f"模型回應失敗: {e}")
@@ -880,6 +930,11 @@ async def call_llm_and_parse_json(prompt: str) -> Optional[dict]:
         candidate = cleaned_text[start_idx:]
         candidate = re.sub(r",\s*([\]}])", r"\1", candidate)
 
+        # 補齊 1B 模型偶爾漏掉的結尾大括號
+        open_braces = candidate.count("{") - candidate.count("}")
+        if open_braces > 0:
+            candidate += "}" * open_braces
+
         decoder = json.JSONDecoder(strict=False)
         obj, _ = decoder.raw_decode(candidate)
         if isinstance(obj, dict):
@@ -889,8 +944,28 @@ async def call_llm_and_parse_json(prompt: str) -> Optional[dict]:
     return None
 
 
+_SELF_DISCLOSURE_RE = re.compile(
+    r"(^我|我的|我是|我在|我有|我喜歡|我愛|我討厭|我不喜歡|我平常|我最近|我叫|叫我|本名|暱稱|生日是)",
+    re.IGNORECASE,
+)
+_PURE_QUESTION_RE = re.compile(
+    r"([？?]$|^(請問|什麼|為什麼|怎麼|如何|哪裡|幾點|幾號|誰是|幫我|可以幫我))",
+    re.IGNORECASE,
+)
+
+
+def should_skip_memory_extraction(user_message: str) -> bool:
+    msg = (user_message or "").strip()
+    if len(msg) < 4 or is_pure_memory_recall_query(msg):
+        return True
+    # 純外部提問且沒有提到「我/自我揭露」時，直接跳過記憶抽取
+    if _PURE_QUESTION_RE.search(msg) and not _SELF_DISCLOSURE_RE.search(msg):
+        return True
+    return False
+
+
 async def update_memory(user_id: str, user_message: str, last_bot_message: str = ""):
-    if not user_message or is_pure_memory_recall_query(user_message):
+    if should_skip_memory_extraction(user_message):
         return
     await memory_sys.process_turn_memory(
         user_id=user_id,
@@ -1054,7 +1129,20 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
 
     messages = build_chat_messages(history, llm_user_input, system_prompt)
 
-    thinking_text, bot_reply = await call_llm(messages, images=images if images else None)
+    enable_thinking = _resolve_enable_thinking(
+        payload.thinking_level,
+        user_message,
+        has_images=bool(images),
+        has_rag=bool(local_rag_context),
+        has_search=bool(search_context),
+    )
+    logger.info(f"[Chat] Thinking Level={payload.thinking_level} -> enable_thinking={enable_thinking}")
+
+    thinking_text, bot_reply = await call_llm(
+        messages,
+        images=images if images else None,
+        enable_thinking=enable_thinking,
+    )
 
     history_user_entry = (
         f"[附上 {len(images)} 張圖片] {raw_user_message}".strip()
@@ -1213,6 +1301,14 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
     messages = build_chat_messages(history, llm_user_input, system_prompt)
 
     all_sources = local_rag_sources + search_sources
+    enable_thinking = _resolve_enable_thinking(
+        payload.thinking_level,
+        user_message,
+        has_images=bool(images),
+        has_rag=bool(local_rag_context),
+        has_search=bool(search_context),
+    )
+    logger.info(f"[Chat Stream] Thinking Level={payload.thinking_level} -> enable_thinking={enable_thinking}")
     if images:
         logger.info(f"[Chat Stream] 使用者 {user_id} 附上 {len(images)} 張圖片進行多模態推論 ({chat_model.model_name_or_path})")
 
@@ -1233,6 +1329,7 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
                     messages,
                     images=images if images else None,
                     stop_event=cancel_event,
+                    enable_thinking=enable_thinking,
                 ):
                     if cancel_event.is_set():
                         logger.info(f"[Chat Stream] 收到中斷訊號，立即停止模型推論 (user={user_id})")

@@ -45,6 +45,20 @@ PERSONAL_FACT_HINTS = (
     "興趣", "記住", "目標", "考試", "運動", "不吃", "不加"
 )
 
+_INVALID_MEMORY_RE = re.compile(
+    r"([？?]$|(?:是什麼|是幾號|幾月幾號|是多少|是誰|在哪裡|嗎|呢)[？?]?$|\|\s*類型\s*=)",
+    re.IGNORECASE,
+)
+
+
+def _is_valid_memory_content(text: str) -> bool:
+    clean = (text or "").strip()
+    if len(clean) < 4 or len(clean) > 120:
+        return False
+    if _INVALID_MEMORY_RE.search(clean):
+        return False
+    return True
+
 
 def _tokenize_zh_en(text: str) -> List[str]:
     tokens = re.findall(r"[a-zA-Z_][a-zA-Z0-9_]*|\d+", text.lower())
@@ -519,7 +533,7 @@ class MemorySystemManager:
         # 規則快速萃取（低延遲保底）
         regex_facts = extract_facts(msg)
         for rf in regex_facts:
-            if isinstance(rf, str) and len(rf.strip()) >= 3:
+            if isinstance(rf, str) and _is_valid_memory_content(rf):
                 candidates.append({"content": rf.strip(), "type": "core", "importance": 7})
 
         # 若命中個人事實線索，呼叫輕量 memory_model 進行結構化萃取
@@ -541,7 +555,7 @@ class MemorySystemManager:
             for item in raw_cands:
                 if isinstance(item, dict):
                     c_text = str(item.get("content") or "").strip()
-                    if len(c_text) >= 4:
+                    if _is_valid_memory_content(c_text):
                         candidates.append(
                             {
                                 "content": c_text,
@@ -549,6 +563,8 @@ class MemorySystemManager:
                                 "importance": int(item.get("importance") or 6),
                             }
                         )
+                    else:
+                        logger.info(f"[MemorySys][SKIP] 略過無效候選記憶: {c_text}")
 
         if not candidates:
             return
@@ -595,6 +611,8 @@ class MemorySystemManager:
             action = str((decision or {}).get("action") or "ADD").upper().strip()
             target_id = str((decision or {}).get("target_id") or "").strip()
             merged_content = str((decision or {}).get("content") or c_text).strip() or c_text
+            if not _is_valid_memory_content(merged_content):
+                merged_content = c_text
 
             valid_target_ids = {m["id"] for m in similar}
 
