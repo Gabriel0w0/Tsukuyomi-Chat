@@ -92,6 +92,59 @@ function openImageLightbox(src) {
   document.body.appendChild(overlay);
 }
 
+// 推理統計彈出視窗（Inference statistics）
+function openInferenceStatsModal(stats) {
+  if (!stats) return;
+  document.querySelector('.inference-stats-overlay')?.remove();
+
+  const overlay = document.createElement('div');
+  overlay.className = 'inference-stats-overlay';
+
+  const rows = [
+    { label: 'Model', value: stats.model || 'Unknown' },
+    { label: 'TTFT', value: `${Number(stats.ttft ?? 0).toFixed(2)} s` },
+    { label: 'Generation speed', value: `${Number(stats.speed ?? 0).toFixed(1)} tok/s` },
+    { label: 'Thinking tokens', value: `${Number(stats.thinking_tokens ?? 0).toLocaleString()}` },
+    { label: 'Response tokens', value: `${Number(stats.response_tokens ?? 0).toLocaleString()}` },
+    { label: 'Total time', value: `${Number(stats.total_time ?? 0).toFixed(2)} s` }
+  ];
+
+  const rowsHtml = rows.map(r => `
+    <div class="inference-stat-row">
+      <span class="inference-stat-label">${escapeHtml(r.label)}</span>
+      <span class="inference-stat-value">${escapeHtml(r.value)}</span>
+    </div>
+  `).join('');
+
+  overlay.innerHTML = `
+    <div class="inference-stats-modal" role="dialog" aria-modal="true" aria-label="Inference statistics">
+      <button type="button" class="inference-stats-close" title="關閉">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+      <h3 class="inference-stats-title">Inference statistics</h3>
+      <div class="inference-stats-list">
+        ${rowsHtml}
+      </div>
+    </div>
+  `;
+
+  const close = () => {
+    overlay.classList.remove('show');
+    document.removeEventListener('keydown', onEsc);
+    setTimeout(() => overlay.remove(), 180);
+  };
+  const onEsc = (e) => { if (e.key === 'Escape') close(); };
+
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) close();
+  });
+  overlay.querySelector('.inference-stats-close').addEventListener('click', close);
+  document.addEventListener('keydown', onEsc);
+
+  document.body.appendChild(overlay);
+  requestAnimationFrame(() => overlay.classList.add('show'));
+}
+
 // =================== 通用工具函數 ===================
 
 // Toast 通知系統
@@ -139,7 +192,7 @@ function renderMarkdownToElement(container, rawText) {
     return;
   }
 
-  // 若 CDN 尚未載入完成，安全降級為純文字
+  // 若套件尚未載入完成，安全降級為純文字
   if (!window.marked) {
     container.textContent = rawText;
     return;
@@ -1288,7 +1341,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       });
 
       const messages = this.data[this.currentRoom]?.messages || [];
-      messages.forEach(msg => {
+      messages.forEach((msg, idx) => {
         const div = document.createElement('div');
         div.className = `chat-message ${msg.role}`;
 
@@ -1339,6 +1392,72 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
         const sourcesDiv = createSourcesElement(msg.sources);
         if (sourcesDiv) div.appendChild(sourcesDiv);
+
+        // 訊息操作列：複製（所有含文字的氣泡）＋ 重新生成（最後一則 Bot）＋ Generation stats（有推理統計的 Bot）
+        const isLastBotMsg =
+          msg.role === 'bot' &&
+          idx === messages.length - 1 &&
+          idx > 0 &&
+          messages[idx - 1]?.role === 'user';
+        const hasStats = msg.role === 'bot' && Boolean(msg.stats);
+
+        if (finalAnswer || isLastBotMsg || hasStats) {
+          const actionsBar = document.createElement('div');
+          actionsBar.className = 'chat-message-actions';
+
+          if (finalAnswer) {
+            const copyBtn = document.createElement('button');
+            copyBtn.type = 'button';
+            copyBtn.className = 'msg-action-btn';
+            copyBtn.title = '複製訊息';
+            copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i>';
+            const isUser = msg.role === 'user';
+            copyBtn.addEventListener('click', async () => {
+              try {
+                await navigator.clipboard.writeText(finalAnswer);
+                copyBtn.classList.add('copied');
+                copyBtn.innerHTML = isUser
+                  ? '<i class="fa-solid fa-check"></i>'
+                  : '<i class="fa-solid fa-check"></i> <span>已複製</span>';
+                setTimeout(() => {
+                  copyBtn.classList.remove('copied');
+                  copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i>';
+                }, 1600);
+              } catch {
+                showToast('複製失敗，請手動選取複製', 'warning');
+              }
+            });
+            actionsBar.appendChild(copyBtn);
+          }
+
+          if (isLastBotMsg) {
+            const regenBtn = document.createElement('button');
+            regenBtn.type = 'button';
+            regenBtn.className = 'msg-action-btn';
+            regenBtn.title = '重新生成回覆';
+            regenBtn.innerHTML = '<i class="fa-solid fa-rotate-right"></i>';
+            regenBtn.addEventListener('click', () => this.regenerateLastResponse());
+            actionsBar.appendChild(regenBtn);
+          }
+
+          if (hasStats) {
+            const statsBtn = document.createElement('button');
+            statsBtn.type = 'button';
+            statsBtn.className = 'msg-action-btn msg-stats-btn';
+            statsBtn.title = '查看推理統計資訊';
+            statsBtn.innerHTML = `
+              <svg class="stats-inline-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <rect x="2.2" y="2.2" width="15.6" height="15.6" rx="3.2" stroke="currentColor" stroke-width="1.6"/>
+                <path d="M5.5 12.2L8.3 9.2L10.8 11.4L14.5 7.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Generation stats</span>
+            `;
+            statsBtn.addEventListener('click', () => openInferenceStatsModal(msg.stats));
+            actionsBar.appendChild(statsBtn);
+          }
+
+          div.appendChild(actionsBar);
+        }
 
         this.chatMessages.appendChild(div);
       });
@@ -1399,6 +1518,41 @@ function updateChatModelBadge(modelName, syncVision = true) {
       );
     }
 
+    regenerateLastResponse() {
+      if (AppState.isBusy()) {
+        showToast(`${AppState.getBusyReason()}，請稍候喔～`, 'warning');
+        return;
+      }
+      if (!this.currentRoom || !this.data[this.currentRoom]) return;
+
+      const messages = this.data[this.currentRoom].messages;
+      if (!messages || messages.length < 2) return;
+
+      const lastMsg = messages[messages.length - 1];
+      const prevUserMsg = messages[messages.length - 2];
+      if (lastMsg.role !== 'bot' || prevUserMsg.role !== 'user') return;
+
+      const attachedImages = Array.isArray(prevUserMsg.images) ? [...prevUserMsg.images] : [];
+      if (attachedImages.length > 0 && !AppState.supportsVision) {
+        showToast('目前模型不支援圖片辨識，無法重新生成附圖對話', 'warning', 3200);
+        return;
+      }
+
+      // 確認可重送後再移除上一則 Bot 回覆並重新渲染
+      messages.pop();
+      this.saveData();
+      this.renderMessages();
+
+      AppState.isChatting = true;
+      this.disableInput();
+      this.fetchBotResponse(
+        prevUserMsg.text || '請幫我看看這張圖片的內容。',
+        this.currentRoom,
+        attachedImages,
+        true
+      );
+    }
+
     showTyping() {
       if (this.typingIndicator) {
         this.typingIndicator.classList.remove('hidden');
@@ -1453,7 +1607,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       document.querySelectorAll('.nav-center a').forEach(link => link.classList.remove('nav-busy'));
     }
 
-    async fetchBotResponse(message, targetRoom, images = []) {
+    async fetchBotResponse(message, targetRoom, images = [], isRegenerate = false) {
       this.showTyping();
 
       const bubble = document.createElement('div');
@@ -1536,7 +1690,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
             role: 'bot',
             text: cleanReply,
             thinking: cleanThinking,
-            sources: event.sources || finalSources
+            sources: event.sources || finalSources,
+            stats: event.stats || null
           });
           this.saveData();
 
@@ -1582,7 +1737,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
             images: images,
             use_search: this.useWebSearch,
             use_local_rag: activeFiles.length > 0,
-            active_files: activeFiles
+            active_files: activeFiles,
+            regenerate: isRegenerate
           })
         });
 

@@ -6,6 +6,7 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
 import json
 import re
+import time
 import uuid
 import logging
 import asyncio
@@ -174,6 +175,7 @@ class ChatPayload(BaseModel):
     use_search: bool = False
     use_local_rag: bool = True
     active_files: Optional[List[str]] = None
+    regenerate: bool = False
 
 
 class IntimacyUpdatePayload(BaseModel):
@@ -674,6 +676,7 @@ def _search_via_searxng(search_query: str, base_url: str, max_results: int) -> T
     ]
     return _format_search_results(normalized)
 
+
 def _search_via_duckduckgo(search_query: str, max_results: int) -> Tuple[str, List[Dict[str, str]]]:
     try:
         from ddgs import DDGS
@@ -697,7 +700,6 @@ def _search_via_duckduckgo(search_query: str, max_results: int) -> Tuple[str, Li
                 if raw_items:
                     break
             except TypeError:
-                # 舊版 duckduckgo_search 不支援 backend 參數時的降級
                 raw_items = list(ddgs.text(search_query, region="wt-wt", max_results=max_results))
                 if raw_items:
                     break
@@ -718,6 +720,7 @@ def _search_via_duckduckgo(search_query: str, max_results: int) -> Tuple[str, Li
         if isinstance(it, dict)
     ]
     return _format_search_results(normalized)
+
 
 async def perform_chat_web_search(
     query: str,
@@ -801,6 +804,47 @@ def extract_thinking_and_reply(raw_text: str) -> Tuple[str, str]:
     clean_reply = clean_llm_role_tags(cleaned)
     thinking_text = "\n\n".join(thinking_parts)
     return thinking_text, clean_reply
+
+
+def _format_model_display_name(model_id: str) -> str:
+    """將 mlx-community/gemma-4-e4b-it-4bit 轉為 Gemma 4 E4B · 4-bit"""
+    short = (model_id or "").split("/")[-1]
+    quant_match = re.search(r"[-_]?(\d+bit|bf16|fp16|q\d+_\w+)$", short, re.IGNORECASE)
+    quant = ""
+    if quant_match:
+        q_raw = quant_match.group(1).lower()
+        quant = re.sub(r"(\d+)bit", r"\1-bit", q_raw) if "bit" in q_raw else q_raw.upper()
+        short = short[:quant_match.start()]
+
+    parts = [p for p in re.split(r"[-_]+", short) if p and p.lower() != "it"]
+    formatted = []
+    for p in parts:
+        if re.match(r"^e?\d+b$", p, re.IGNORECASE):
+            formatted.append(p.upper())
+        else:
+            formatted.append(p.capitalize())
+
+    name = " ".join(formatted) or short
+    return f"{name} · {quant}" if quant else name
+
+
+def _count_tokens_safe(model_obj: Any, text: str) -> int:
+    """優先使用目前載入模型的 Tokenizer 計算精準 Token 數，失敗時安全降級估算"""
+    if not text:
+        return 0
+    try:
+        tok = getattr(model_obj, "tokenizer", None)
+        if tok is None:
+            proc = getattr(model_obj, "processor", None)
+            tok = getattr(proc, "tokenizer", None)
+        raw_tok = getattr(tok, "_tokenizer", tok)
+        if raw_tok is not None and hasattr(raw_tok, "encode"):
+            return len(raw_tok.encode(text, add_special_tokens=False))
+    except Exception:
+        pass
+    cjk_chars = len(re.findall(r"[\u4e00-\u9fff]", text))
+    other_words = len(re.findall(r"[A-Za-z0-9_]+|[^\s\u4e00-\u9fff]", text))
+    return max(1, int(cjk_chars * 1.2 + other_words))
 
 
 async def call_llm(messages: list, images: Optional[List[str]] = None) -> Tuple[str, str]:
@@ -929,6 +973,9 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
     ]
 
     history = get_short_term_history(user_id)
+    if payload.regenerate and history:
+        history.pop()
+        session["chat_history"] = history[-3:]
     last_bot_msg = history[-1]["bot"] if history else ""
 
     search_context = ""
@@ -1015,7 +1062,7 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
         else user_message
     )
     append_short_term_history(user_id, session, history_user_entry, bot_reply)
-    if not is_default_image_only:
+    if not is_default_image_only and not payload.regenerate:
         background.add_task(update_memory, user_id, raw_user_message, last_bot_msg)
 
     intimacy, total_change = await update_intimacy(user_id, user_message, bot_reply)
@@ -1084,6 +1131,9 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
     ]
 
     history = get_short_term_history(user_id)
+    if payload.regenerate and history:
+        history.pop()
+        session["chat_history"] = history[-3:]
     last_bot_msg = history[-1]["bot"] if history else ""
 
     search_context = ""
@@ -1194,6 +1244,10 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
             finally:
                 loop.call_soon_threadsafe(async_q.put_nowait, ("eof", ""))
 
+        t_start = time.perf_counter()
+        t_first_token = None
+        streamed_chunks = 0
+
         threading.Thread(target=_bridge_tokens, daemon=True).start()
 
         raw_accumulated = ""
@@ -1215,6 +1269,9 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
                     yield json.dumps({"type": "error", "error": val}, ensure_ascii=False) + "\n"
                     return
                 elif kind == "token":
+                    if t_first_token is None and val:
+                        t_first_token = time.perf_counter()
+                    streamed_chunks += 1
                     raw_accumulated += val
                     yield json.dumps({"type": "token", "text": val}, ensure_ascii=False) + "\n"
                     await asyncio.sleep(0)
@@ -1224,7 +1281,29 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
         if await req.is_disconnected():
             return
 
+        t_end = time.perf_counter()
         thinking_text, bot_reply = extract_thinking_and_reply(raw_accumulated)
+
+        # 計算推理統計資訊
+        total_time = max(0.01, t_end - t_start)
+        ttft = max(0.0, (t_first_token - t_start) if t_first_token is not None else total_time)
+        decode_time = max(0.01, total_time - ttft)
+        thinking_tokens = _count_tokens_safe(chat_model, thinking_text)
+        response_tokens = _count_tokens_safe(chat_model, bot_reply)
+        total_gen_tokens = thinking_tokens + response_tokens
+        if total_gen_tokens == 0:
+            total_gen_tokens = streamed_chunks
+        gen_speed = total_gen_tokens / decode_time
+
+        inference_stats = {
+            "model": _format_model_display_name(chat_model.model_name_or_path),
+            "raw_model": chat_model.model_name_or_path,
+            "ttft": round(ttft, 2),
+            "speed": round(gen_speed, 1),
+            "thinking_tokens": thinking_tokens,
+            "response_tokens": response_tokens,
+            "total_time": round(total_time, 2),
+        }
 
         # 短期歷史與長期記憶僅記錄純文字，絕不寫入 Base64 圖片資料
         history_user_entry = (
@@ -1233,7 +1312,7 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
             else user_message
         )
         append_short_term_history(user_id, session, history_user_entry, bot_reply)
-        if not is_default_image_only:
+        if not is_default_image_only and not payload.regenerate:
             background.add_task(update_memory, user_id, raw_user_message, last_bot_msg)
 
         intimacy, total_change = await update_intimacy(user_id, user_message, bot_reply)
@@ -1248,6 +1327,7 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
             "intimacy_level": get_intimacy_level_name(intimacy),
             "intimacy_change": total_change,
             "sources": all_sources,
+            "stats": inference_stats,
         }, ensure_ascii=False) + "\n"
         await asyncio.sleep(0)
 

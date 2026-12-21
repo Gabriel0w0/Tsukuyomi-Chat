@@ -3885,3 +3885,217 @@ body.light-theme .code-block-wrapper {
   overflow-x: auto;
   overflow-y: hidden;
 }
+
+/* ========== 20. 聊天訊息操作列（複製 / 重新生成） ========== */
+.chat-message-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  opacity: 0.45;
+  transition: opacity 0.18s ease;
+}
+
+body.light-theme .chat-message-actions {
+  border-top-color: rgba(0, 0, 0, 0.06);
+}
+
+.chat-message:hover .chat-message-actions {
+  opacity: 1;
+}
+
+/* 使用者氣泡：按鈕懸浮於左側，平常完全隱藏，滑鼠移過去才顯示（不撐高氣泡） */
+.chat-message.user {
+  position: relative;
+  overflow: visible;
+}
+
+.chat-message.user .chat-message-actions {
+  position: absolute;
+  right: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+
+/* 橋接滑鼠從氣泡移往左側按鈕的空隙，避免閃爍消失 */
+.chat-message.user .chat-message-actions::after {
+  content: '';
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  right: -10px;
+  width: 12px;
+}
+
+.chat-message.user:hover .chat-message-actions,
+.chat-message.user .chat-message-actions:hover {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.msg-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.msg-action-btn:hover {
+  background: var(--bg-tertiary);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+}
+
+.msg-action-btn.copied {
+  color: var(--success);
+}
+
+/* ========== 21. 推理統計按鈕與彈出卡片（Inference statistics） ========== */
+.msg-stats-btn {
+  margin-left: auto;
+  font-size: 0.78rem;
+  letter-spacing: 0.01em;
+}
+
+.stats-inline-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.inference-stats-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  padding: 16px;
+}
+
+.inference-stats-overlay.show {
+  opacity: 1;
+}
+
+.inference-stats-modal {
+  position: relative;
+  width: 100%;
+  max-width: 440px;
+  background: #18181b;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 24px;
+  padding: 24px 26px 26px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  transform: translateY(14px) scale(0.98);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.inference-stats-overlay.show .inference-stats-modal {
+  transform: translateY(0) scale(1);
+}
+
+body.light-theme .inference-stats-modal {
+  background: #ffffff;
+  border-color: rgba(0, 0, 0, 0.1);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.16);
+}
+
+.inference-stats-close {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f4f5;
+  font-size: 1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.inference-stats-close:hover {
+  background: rgba(255, 255, 255, 0.16);
+  transform: scale(1.04);
+}
+
+body.light-theme .inference-stats-close {
+  border-color: rgba(0, 0, 0, 0.1);
+  background: rgba(0, 0, 0, 0.05);
+  color: #18181b;
+}
+
+body.light-theme .inference-stats-close:hover {
+  background: rgba(0, 0, 0, 0.1);
+}
+
+.inference-stats-title {
+  margin: 14px 0 18px;
+  font-size: 1.25rem;
+  font-weight: 650;
+  color: #f4f4f5;
+  letter-spacing: -0.01em;
+}
+
+body.light-theme .inference-stats-title {
+  color: #18181b;
+}
+
+.inference-stats-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.inference-stat-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 0.96rem;
+  line-height: 1.45;
+}
+
+.inference-stat-label {
+  color: #a1a1aa;
+  font-weight: 400;
+}
+
+body.light-theme .inference-stat-label {
+  color: #71717a;
+}
+
+.inference-stat-value {
+  color: #fafafa;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+body.light-theme .inference-stat-value {
+  color: #18181b;
+}
