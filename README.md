@@ -168,7 +168,7 @@ python -m pip install -r requirements.txt
 
 # 3. Force-install PyTorch with NVIDIA CUDA support (prevents CPU-only overwrite)
 python -m pip uninstall -y torch torchvision torchaudio
-python -m pip install torch torchvision torchaudio --index-url [https://download.pytorch.org/whl/cu126](https://download.pytorch.org/whl/cu126) --no-deps
+python -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu126 --no-deps
 
 # 4. Verify GPU detection (should print: True | NVIDIA GeForce ...)
 python -c "import torch; print(torch.cuda.is_available(), '|', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'No GPU')"
