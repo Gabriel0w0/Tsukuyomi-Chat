@@ -42,6 +42,7 @@ venv.bak/
 !.env.example
 *.pem
 *.key
+.session_secret
 
 # ==============================================
 # SQLite & Databases
@@ -109,4 +110,3 @@ Thumbs.db
 *.swo
 *~
 .cursor/
-.session_secret
