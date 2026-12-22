@@ -195,7 +195,7 @@ Review `config.py` for default parameters (all can be dynamically adjusted later
 | Parameter | Default Value | Description |
 | --- | --- | --- |
 | `CHAT_MODEL` | `"mlx-community/gemma-3-4b-it-8bit"` | Default model for daily chat (auto-maps to HF on CUDA) |
-| `RESEARCH_MODEL` | `"mlx-community/gemma-3-12b-it-4bit"` | Model for in-depth research report synthesis |
+| `RESEARCH_MODEL` | `"mlx-community/gemma-3-4b-it-8bit"` | Model for in-depth research report synthesis |
 | `MEMORY_MODEL_ID` | `"mlx-community/gemma-3-1b-it-4bit"` | Lightweight 1B model for memory JSON extraction & TTS translation |
 | `MAX_TOKENS` | `8192` | Maximum generation / context window tokens |
 | `MAX_MEMORY` | `10` | Short-term conversation turns sent to the LLM |
@@ -251,10 +251,10 @@ Tsukuyomi prefixes her responses with an emotion tag (automatically stripped fro
 | --- | --- | --- | --- |
 | `[emotion:joy]` | Happy / Laugh | `+1` | Positive feedback, excitement, warm encouragement |
 | `[emotion:cute]` | Winking / Playful | `+1` | Sweet, coy, or affectionate maid remarks |
-| `[emotion:shy]` | Blushing | `+2` | Embarrassment or deep affection |
+| `[emotion:shy]` | Blushing | `+1` | Embarrassment or deep affection |
 | `[emotion:neutral]` | Calm / Attentive | `0` | Analytical, technical, or composed explanation |
 | `[emotion:sad]` | Tearful / Sad | `-1` | Empathy, worry, or feeling sorry |
-| `[emotion:angry]` | Pouting / Angry | `-2` | Playful tsundere pouting or displeasure |
+| `[emotion:angry]` | Pouting / Angry | `-1` | Playful tsundere pouting or displeasure |
 
 ---
 

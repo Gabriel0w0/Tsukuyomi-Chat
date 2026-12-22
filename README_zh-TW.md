@@ -190,7 +190,7 @@ docker run -d --gpus all --name voicevox_engine -p 50021:50021 voicevox/voicevox
 | 參數名稱 | 預設值 | 說明 |
 | --- | --- | --- |
 | `CHAT_MODEL` | `"mlx-community/gemma-3-4b-it-8bit"` | 日常對話預設模型（CUDA 環境會自動對應 HF 模型） |
-| `RESEARCH_MODEL` | `"mlx-community/gemma-3-12b-it-4bit"` | 深度研究報告撰寫用模型 |
+| `RESEARCH_MODEL` | `"mlx-community/gemma-3-4b-it-8bit"` | 深度研究報告撰寫用模型 |
 | `MEMORY_MODEL_ID` | `"mlx-community/gemma-3-1b-it-4bit"` | 輕量 1B 模型，負責記憶 JSON 萃取與日文翻譯 |
 | `MAX_TOKENS` | `8192` | 最大生成與上下文視窗 Token 數 |
 | `MAX_MEMORY` | `10` | 送入 LLM 的短期對話歷史輪數 |
@@ -236,10 +236,10 @@ uvicorn app:app --host 127.0.0.1 --port 5000 --reload
 | --- | --- | --- | --- |
 | `[emotion:joy]` | 開心 / 微笑 | `+1` | 正向回饋、興奮、溫暖鼓勵 |
 | `[emotion:cute]` | 眨眼 / 俏皮 | `+1` | 甜美、撒嬌或俏皮的女僕互動 |
-| `[emotion:shy]` | 臉紅 / 害羞 | `+2` | 害羞、被誇獎或深厚情感流露 |
+| `[emotion:shy]` | 臉紅 / 害羞 | `+1` | 害羞、被誇獎或深厚情感流露 |
 | `[emotion:neutral]` | 平靜 / 專注 | `0` | 理性分析、技術解答或沉穩說明 |
 | `[emotion:sad]` | 淚眼 / 難過 | `-1` | 同理安慰、擔心或感到抱歉 |
-| `[emotion:angry]` | 鼓臉 / 生氣 | `-2` | 傲嬌式小生氣或不滿 |
+| `[emotion:angry]` | 鼓臉 / 生氣 | `-1` | 傲嬌式小生氣或不滿 |
 
 ---
 
