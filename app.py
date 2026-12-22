@@ -1158,7 +1158,7 @@ async def _prepare_chat_turn(
     history = get_short_term_history(user_id, room_id)
     if payload.history_override is not None:
         sanitized: List[Dict[str, str]] = []
-        for turn in payload.history_override[-max(1, int(max_memory or MAX_MEMORY)):]:
+        for turn in payload.history_override[-max(1, int(req_max_memory or MAX_MEMORY)):]:
             if isinstance(turn, dict):
                 u_txt = str(turn.get("user", "")).strip()
                 b_txt = str(turn.get("bot", "")).strip()
