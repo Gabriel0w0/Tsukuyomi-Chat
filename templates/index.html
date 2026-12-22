@@ -55,8 +55,21 @@
       <div id="sidebar-chat" class="sidebar-content">
         <div class="sidebar-header-with-btn">
           <div class="sidebar-header">歷史聊天室</div>
-          <button type="button" class="new-chat-btn" title="新增聊天室">
-            <i class="fa fa-plus"></i>
+          <div class="sidebar-header-actions">
+            <button type="button" class="new-chat-btn" title="新增聊天室">
+              <i class="fa fa-plus"></i>
+            </button>
+            <button type="button" id="toggleChatSearchBtn" class="chat-search-toggle-btn" title="搜尋聊天室或訊息">
+              <i class="fa-solid fa-magnifying-glass"></i>
+            </button>
+          </div>
+        </div>
+        <div id="chatSearchBox" class="chat-search-box hidden">
+          <i class="fa-solid fa-magnifying-glass chat-search-icon"></i>
+          <input type="text" id="chatSearchInput" placeholder="搜尋聊天室或訊息內容..." autocomplete="off"
+            aria-label="搜尋聊天室與訊息">
+          <button type="button" id="chatSearchClearBtn" class="chat-search-clear hidden" title="清除搜尋">
+            <i class="fa-solid fa-xmark"></i>
           </button>
         </div>
         <ul class="chat-history">
@@ -299,6 +312,11 @@
             <div class="search-box">
               <input type="text" id="researchInput" placeholder="輸入任何主題，月讀醬來幫你研究並生成報告" autocomplete="off"
                 aria-label="研究主題輸入框">
+              <button class="research-rag-btn" id="researchFilePanelBtn" type="button" title="管理並勾選要納入研究的本地知識庫檔案">
+                <i class="fa-solid fa-folder-tree"></i>
+                <span class="research-rag-label">知識庫</span>
+                <span id="researchRagCountBadge" class="research-rag-badge hidden">0</span>
+              </button>
               <button class="action-btn" id="startResearchBtn" type="button">
                 <i class="fas fa-search"></i> 開始研究
               </button>

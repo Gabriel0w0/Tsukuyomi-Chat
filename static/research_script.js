@@ -1158,6 +1158,12 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.thinkingBtn = document.getElementById('thinkingLevelBtn');
       this.thinkingLabel = document.getElementById('thinkingLevelLabel');
       this.thinkingPopover = document.getElementById('thinkingLevelPopover');
+      this.searchBox = document.getElementById('chatSearchBox');
+      this.searchToggleBtn = document.getElementById('toggleChatSearchBtn');
+      this.searchInput = document.getElementById('chatSearchInput');
+      this.searchClearBtn = document.getElementById('chatSearchClearBtn');
+      this.searchQuery = '';
+      this.pendingHighlightMsgIndex = null;
 
       this.initEventListeners();
       this.renderSidebar();
@@ -1411,16 +1417,115 @@ function updateChatModelBadge(modelName, syncVision = true) {
         e.target.style.height = 'auto';
         e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
       });
+
+      const closeSearchBox = () => {
+        this.searchBox?.classList.add('hidden');
+        this.searchToggleBtn?.classList.remove('active');
+        if (this.searchQuery) {
+          this.searchQuery = '';
+          if (this.searchInput) this.searchInput.value = '';
+          this.searchClearBtn?.classList.add('hidden');
+          this.renderSidebar();
+        }
+      };
+
+      this.searchToggleBtn?.addEventListener('click', () => {
+        if (!this.searchBox) return;
+        const willOpen = this.searchBox.classList.contains('hidden');
+        if (willOpen) {
+          this.searchBox.classList.remove('hidden');
+          this.searchToggleBtn.classList.add('active');
+          requestAnimationFrame(() => this.searchInput?.focus());
+        } else {
+          closeSearchBox();
+        }
+      });
+
+      this.searchInput?.addEventListener('input', (e) => {
+        this.searchQuery = e.target.value || '';
+        this.searchClearBtn?.classList.toggle('hidden', !this.searchQuery.trim());
+        this.renderSidebar();
+      });
+
+      this.searchInput?.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeSearchBox();
+        }
+      });
+
+      this.searchClearBtn?.addEventListener('click', () => {
+        this.searchQuery = '';
+        if (this.searchInput) {
+          this.searchInput.value = '';
+          this.searchInput.focus();
+        }
+        this.searchClearBtn?.classList.add('hidden');
+        this.renderSidebar();
+      });
+    }
+
+    _buildSearchSnippetHtml(text, rawQuery) {
+      const lowerText = text.toLowerCase();
+      const lowerQ = rawQuery.toLowerCase();
+      const idx = lowerText.indexOf(lowerQ);
+      if (idx === -1) return escapeHtml(text.slice(0, 48));
+      const start = Math.max(0, idx - 14);
+      const end = Math.min(text.length, idx + rawQuery.length + 22);
+      const prefix = start > 0 ? '…' : '';
+      const suffix = end < text.length ? '…' : '';
+      const before = escapeHtml(text.slice(start, idx));
+      const hit = escapeHtml(text.slice(idx, idx + rawQuery.length));
+      const after = escapeHtml(text.slice(idx + rawQuery.length, end));
+      return `${prefix}${before}<mark>${hit}</mark>${after}${suffix}`;
     }
 
     renderSidebar() {
       if (!this.chatHistory) return;
       this.chatHistory.innerHTML = '';
 
-      const items = Object.keys(this.data).map(title => ({
-        title,
-        pinned: this.data[title].pinned || false
-      }));
+      const rawQuery = this.searchQuery.trim();
+      const lowerQuery = rawQuery.toLowerCase();
+
+      const items = Object.keys(this.data).map(title => {
+        const room = this.data[title] || {};
+        const messages = room.messages || [];
+        let titleMatched = !lowerQuery || title.toLowerCase().includes(lowerQuery);
+        let matchedMsgIndex = null;
+        let matchedSnippet = '';
+        let matchCount = 0;
+
+        if (lowerQuery) {
+          for (let i = messages.length - 1; i >= 0; i--) {
+            const msgText = String(messages[i]?.text || '');
+            if (msgText.toLowerCase().includes(lowerQuery)) {
+              matchCount++;
+              if (matchedMsgIndex === null) {
+                matchedMsgIndex = i;
+                matchedSnippet = this._buildSearchSnippetHtml(msgText, rawQuery);
+              }
+            }
+          }
+        }
+
+        return {
+          title,
+          pinned: room.pinned || false,
+          matched: !lowerQuery || titleMatched || matchCount > 0,
+          matchedMsgIndex,
+          matchedSnippet,
+          matchCount
+        };
+      }).filter(item => item.matched);
+
+      if (lowerQuery && items.length === 0) {
+        const emptyLi = document.createElement('li');
+        emptyLi.className = 'chat-search-empty';
+        emptyLi.textContent = `找不到符合「${rawQuery}」的對話`;
+        this.chatHistory.appendChild(emptyLi);
+        return;
+      }
+
       const pinned = items.filter(i => i.pinned);
       const unpinned = items.filter(i => !i.pinned);
 
@@ -1428,7 +1533,11 @@ function updateChatModelBadge(modelName, syncVision = true) {
         const li = document.createElement('li');
         li.className = 'chat-item'
           + (item.pinned ? ' pinned' : '')
-          + (item.title === this.currentRoom ? ' active' : '');
+          + (item.title === this.currentRoom ? ' active' : '')
+          + (item.matchedSnippet ? ' has-snippet' : '');
+
+        const rowTop = document.createElement('div');
+        rowTop.className = 'chat-item-row';
 
         const icon = document.createElement('i');
         icon.className = 'fa fa-message';
@@ -1449,11 +1558,27 @@ function updateChatModelBadge(modelName, syncVision = true) {
         deleteBtn.title = '刪除';
         deleteBtn.innerHTML = '<i class="fa fa-trash"></i>';
 
-        li.append(icon, title, pinBtn, deleteBtn);
+        rowTop.append(icon, title);
+        if (item.matchCount > 0) {
+          const countBadge = document.createElement('span');
+          countBadge.className = 'chat-search-count';
+          countBadge.textContent = `${item.matchCount}`;
+          countBadge.title = `此聊天室有 ${item.matchCount} 則相符訊息`;
+          rowTop.appendChild(countBadge);
+        }
+        rowTop.append(pinBtn, deleteBtn);
+        li.appendChild(rowTop);
+
+        if (item.matchedSnippet) {
+          const snippet = document.createElement('div');
+          snippet.className = 'chat-search-snippet';
+          snippet.innerHTML = item.matchedSnippet;
+          li.appendChild(snippet);
+        }
 
         li.addEventListener('click', (e) => {
           if (e.target.closest('.pin-btn, .delete-btn')) return;
-          this.selectRoom(item.title);
+          this.selectRoom(item.title, item.matchedMsgIndex);
         });
 
         pinBtn.addEventListener('click', (e) => {
@@ -1477,9 +1602,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
       });
     }
 
-    selectRoom(roomTitle) {
+    selectRoom(roomTitle, highlightMsgIndex = null) {
       this.stopActiveTypeWriter();
       this.currentRoom = roomTitle;
+      this.pendingHighlightMsgIndex = typeof highlightMsgIndex === 'number' ? highlightMsgIndex : null;
       document.querySelectorAll('.chat-item').forEach(el => {
         const titleEl = el.querySelector('.chat-title');
         el.classList.toggle('active', titleEl?.textContent === roomTitle);
@@ -1503,12 +1629,24 @@ function updateChatModelBadge(modelName, syncVision = true) {
       }
     }
 
-    buildMessageActionsBar(msg, finalAnswer, isLastBotMsg) {
+    buildMessageActionsBar(msg, finalAnswer, isLastBotMsg, msgIndex = null, msgDiv = null) {
+      const isUser = msg.role === 'user';
+      const canEditUser = isUser && typeof msgIndex === 'number' && msgDiv !== null;
       const hasStats = msg.role === 'bot' && Boolean(msg.stats);
-      if (!finalAnswer && !isLastBotMsg && !hasStats) return null;
+      if (!finalAnswer && !isLastBotMsg && !hasStats && !canEditUser) return null;
 
       const actionsBar = document.createElement('div');
       actionsBar.className = 'chat-message-actions';
+
+      if (canEditUser) {
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'msg-action-btn msg-edit-trigger-btn';
+        editBtn.title = '編輯並重新送出';
+        editBtn.innerHTML = '<i class="fa-solid fa-pen"></i>';
+        editBtn.addEventListener('click', () => this.startEditMessage(msgIndex, msgDiv));
+        actionsBar.appendChild(editBtn);
+      }
 
       if (finalAnswer) {
         const copyBtn = document.createElement('button');
@@ -1516,7 +1654,6 @@ function updateChatModelBadge(modelName, syncVision = true) {
         copyBtn.className = 'msg-action-btn';
         copyBtn.title = '複製訊息';
         copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i>';
-        const isUser = msg.role === 'user';
         copyBtn.addEventListener('click', async () => {
           try {
             await navigator.clipboard.writeText(finalAnswer);
@@ -1564,6 +1701,135 @@ function updateChatModelBadge(modelName, syncVision = true) {
       return actionsBar;
     }
 
+    _buildPriorHistoryPairs(messagesSlice) {
+      const pairs = [];
+      let pendingUser = null;
+      for (const m of messagesSlice) {
+        if (m.role === 'user') {
+          pendingUser = m.text || (Array.isArray(m.images) && m.images.length > 0 ? '[圖片]' : '');
+        } else if (m.role === 'bot' && pendingUser !== null) {
+          pairs.push({ user: pendingUser, bot: m.text || '' });
+          pendingUser = null;
+        }
+      }
+      return pairs;
+    }
+
+    startEditMessage(msgIndex, msgDiv) {
+      if (AppState.isBusy()) {
+        showToast(`${AppState.getBusyReason()}，請稍候喔～`, 'warning');
+        return;
+      }
+      const messages = this.data[this.currentRoom]?.messages;
+      if (!messages || !messages[msgIndex] || messages[msgIndex].role !== 'user') return;
+      if (msgDiv.classList.contains('is-editing')) return;
+
+      const origMsg = messages[msgIndex];
+      msgDiv.classList.add('is-editing');
+
+      const textNode = msgDiv.querySelector('.chat-answer-text');
+      const actionsBar = msgDiv.querySelector('.chat-message-actions');
+      if (textNode) textNode.style.display = 'none';
+      if (actionsBar) actionsBar.style.display = 'none';
+
+      const editBox = document.createElement('div');
+      editBox.className = 'msg-edit-box';
+
+      const textarea = document.createElement('textarea');
+      textarea.className = 'msg-edit-textarea';
+      textarea.value = origMsg.text || '';
+      textarea.rows = Math.min(8, Math.max(2, (origMsg.text || '').split('\n').length));
+      textarea.placeholder = '修改訊息內容...';
+
+      const autoResize = () => {
+        textarea.style.height = 'auto';
+        textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`;
+      };
+      textarea.addEventListener('input', autoResize);
+
+      const btnRow = document.createElement('div');
+      btnRow.className = 'msg-edit-actions';
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'msg-edit-btn cancel';
+      cancelBtn.textContent = '取消';
+      cancelBtn.addEventListener('click', () => this.renderMessages());
+
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'msg-edit-btn save';
+      saveBtn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> 儲存並重送';
+      saveBtn.addEventListener('click', () => this.submitEditedMessage(msgIndex, textarea.value));
+
+      textarea.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          this.renderMessages();
+        }
+      });
+      bindEnterWithIME(textarea, () => this.submitEditedMessage(msgIndex, textarea.value), true);
+
+      btnRow.append(cancelBtn, saveBtn);
+      editBox.append(textarea, btnRow);
+      msgDiv.appendChild(editBox);
+
+      requestAnimationFrame(() => {
+        autoResize();
+        textarea.focus();
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      });
+    }
+
+    submitEditedMessage(msgIndex, rawNewText) {
+      if (AppState.isBusy()) {
+        showToast(`${AppState.getBusyReason()}，請稍候喔～`, 'warning');
+        return;
+      }
+      if (!this.currentRoom || !this.data[this.currentRoom]) return;
+      const messages = this.data[this.currentRoom].messages;
+      if (!messages || !messages[msgIndex] || messages[msgIndex].role !== 'user') return;
+
+      const cleanText = (rawNewText || '').trim();
+      const origMsg = messages[msgIndex];
+      const attachedImages = Array.isArray(origMsg.images) ? [...origMsg.images] : [];
+
+      if (!cleanText && attachedImages.length === 0) {
+        showToast('訊息內容不能為空喔～', 'warning');
+        return;
+      }
+      if (attachedImages.length > 0 && !AppState.supportsVision) {
+        showToast('目前模型不支援圖片辨識，無法重新送出附圖對話', 'warning', 3200);
+        return;
+      }
+
+      const priorSlice = messages.slice(0, msgIndex);
+      const priorHistory = this._buildPriorHistoryPairs(priorSlice);
+
+      // 保留該則之前的對話，並以編輯後內容取代該則訊息（清除後續已過時的回覆）
+      this.data[this.currentRoom].messages = [
+        ...priorSlice,
+        {
+          role: 'user',
+          text: cleanText,
+          images: attachedImages.length > 0 ? attachedImages : undefined
+        }
+      ];
+      this.saveData();
+      this.renderSidebar();
+      this.renderMessages();
+
+      AppState.isChatting = true;
+      this.disableInput();
+      this.fetchBotResponse(
+        cleanText || '請幫我看看這張圖片的內容。',
+        this.currentRoom,
+        attachedImages,
+        false,
+        priorHistory
+      );
+    }
+
     renderMessages() {
       if (!this.currentRoom || !this.chatMessages) return;
       this.stopActiveTypeWriter();
@@ -1579,6 +1845,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       messages.forEach((msg, idx) => {
         const div = document.createElement('div');
         div.className = `chat-message ${msg.role}`;
+        div.dataset.msgIndex = String(idx);
 
         // 顯示使用者附圖縮圖
         if (Array.isArray(msg.images) && msg.images.length > 0) {
@@ -1628,13 +1895,13 @@ function updateChatModelBadge(modelName, syncVision = true) {
         const sourcesDiv = createSourcesElement(msg.sources);
         if (sourcesDiv) div.appendChild(sourcesDiv);
 
-        // 訊息操作列：複製（所有含文字的氣泡）＋ 重新生成（最後一則 Bot）＋ Generation stats（有推理統計的 Bot）
+        // 訊息操作列：編輯（使用者）＋ 複製 ＋ 重新生成（最後一則 Bot）＋ Generation stats（有推理統計的 Bot）
         const isLastBotMsg =
           msg.role === 'bot' &&
           idx === messages.length - 1 &&
           idx > 0 &&
           messages[idx - 1]?.role === 'user';
-        const actionsBar = this.buildMessageActionsBar(msg, finalAnswer, isLastBotMsg);
+        const actionsBar = this.buildMessageActionsBar(msg, finalAnswer, isLastBotMsg, idx, div);
         if (actionsBar) div.appendChild(actionsBar);
 
         this.chatMessages.appendChild(div);
@@ -1652,6 +1919,19 @@ function updateChatModelBadge(modelName, syncVision = true) {
       }
 
       if (isTyping) this.showTyping();
+
+      if (typeof this.pendingHighlightMsgIndex === 'number') {
+        const targetEl = this.chatMessages.querySelector(
+          `.chat-message[data-msg-index="${this.pendingHighlightMsgIndex}"]`
+        );
+        this.pendingHighlightMsgIndex = null;
+        if (targetEl) {
+          targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          targetEl.classList.add('chat-message-highlight');
+          setTimeout(() => targetEl.classList.remove('chat-message-highlight'), 2200);
+          return;
+        }
+      }
       this.scrollToBottom(true);
     }
 
@@ -1785,7 +2065,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       document.querySelectorAll('.nav-center a').forEach(link => link.classList.remove('nav-busy'));
     }
 
-    async fetchBotResponse(message, targetRoom, images = [], isRegenerate = false) {
+    async fetchBotResponse(message, targetRoom, images = [], isRegenerate = false, historyOverride = null) {
       this.showTyping();
 
       const bubble = document.createElement('div');
@@ -1914,8 +2194,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
             // 移除舊訊息上的「重新生成」按鈕，只保留在最新一則 Bot 回覆
             this.chatMessages?.querySelectorAll('.msg-regen-btn').forEach(btn => btn.remove());
             const msgs = this.data[targetRoom].messages;
+            bubble.dataset.msgIndex = String(msgs.length - 1);
             const isLastBotMsg = msgs.length >= 2 && msgs[msgs.length - 2]?.role === 'user';
-            const actionsBar = this.buildMessageActionsBar(botMsg, cleanReply, isLastBotMsg);
+            const actionsBar = this.buildMessageActionsBar(botMsg, cleanReply, isLastBotMsg, msgs.length - 1, bubble);
             if (actionsBar) bubble.appendChild(actionsBar);
 
             if (shouldScroll) {
@@ -1923,6 +2204,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
             }
           } else {
             bubble.remove();
+          }
+
+          if (this.searchQuery.trim()) {
+            this.renderSidebar();
           }
 
           if (event.audio_url) {
@@ -1952,20 +2237,25 @@ function updateChatModelBadge(modelName, syncVision = true) {
           ? fileMgr.getActiveFiles()
           : (fileMgr?.files?.map(f => f.name) || []);
 
+        const requestBody = {
+          message: message,
+          images: images,
+          room_id: targetRoom,
+          use_search: this.useWebSearch,
+          use_local_rag: activeFiles.length > 0,
+          active_files: activeFiles,
+          regenerate: isRegenerate,
+          thinking_level: this.thinkingLevel
+        };
+        if (Array.isArray(historyOverride)) {
+          requestBody.history_override = historyOverride;
+        }
+
         const res = await fetch('/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: this.abortController.signal,
-          body: JSON.stringify({
-            message: message,
-            images: images,
-            room_id: targetRoom,
-            use_search: this.useWebSearch,
-            use_local_rag: activeFiles.length > 0,
-            active_files: activeFiles,
-            regenerate: isRegenerate,
-            thinking_level: this.thinkingLevel
-          })
+          body: JSON.stringify(requestBody)
         });
 
         if (!res.ok || !res.body) {
@@ -2696,11 +2986,16 @@ function updateChatModelBadge(modelName, syncVision = true) {
       try {
         const depth = document.getElementById('searchDepth')?.value || 'standard';
         const maxResults = depth === 'deep' ? 25 : 15;
+        const activeFiles = window.app?.file?.getActiveFiles?.() || [];
 
         const startResp = await fetch('/research/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ topic: query, max_results: maxResults })
+          body: JSON.stringify({
+            topic: query,
+            max_results: maxResults,
+            active_files: activeFiles
+          })
         });
 
         if (!startResp.ok) {
@@ -2897,6 +3192,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.hasInitializedSelection = localStorage.getItem('rag_selected_files') !== null;
       this.filePanel = document.getElementById('filePanel');
       this.toggleBtn = document.getElementById('toggleFilePanel');
+      this.researchToggleBtn = document.getElementById('researchFilePanelBtn');
+      this.researchBadge = document.getElementById('researchRagCountBadge');
       this.quickMenu = document.getElementById('attachQuickMenu');
       this.quickUploadFileBtn = document.getElementById('quickUploadFileBtn');
       this.quickUploadFolderBtn = document.getElementById('quickUploadFolderBtn');
@@ -2968,16 +3265,24 @@ function updateChatModelBadge(modelName, syncVision = true) {
         this.folderInput?.click();
       });
 
-      // 4. 快速選單：開關右側 Local RAG 檔案管理面板
+      // 4. 快速選單 & 研究介面知識庫按鈕：開關右側共用的 Local RAG 檔案管理面板
       this.quickTogglePanelBtn?.addEventListener('click', (e) => {
         e.stopPropagation();
         this.closeQuickMenu();
         this.filePanel?.classList.toggle('collapsed');
       });
 
+      this.researchToggleBtn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.filePanel?.classList.toggle('collapsed');
+      });
+
       // 5. 點擊畫面空白處時：自動收合快速選單與展開中的 Local RAG 面板
       document.addEventListener('click', (e) => {
-        const clickedInsideMenu = e.target.closest('.attach-menu-wrapper') || e.target.closest('#toggleFilePanel');
+        const clickedInsideMenu =
+          e.target.closest('.attach-menu-wrapper') ||
+          e.target.closest('#toggleFilePanel') ||
+          e.target.closest('#researchFilePanelBtn');
         const clickedInsidePanel = this.filePanel && this.filePanel.contains(e.target);
 
         if (!clickedInsideMenu) {
@@ -3042,22 +3347,34 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
 
     updatePaperclipBadge() {
-      if (!this.toggleBtn) return;
-      this.toggleBtn.querySelector('.rag-file-count-badge')?.remove();
       const activeCount = this.getActiveFiles().length;
 
-      if (activeCount > 0) {
-        this.toggleBtn.classList.add('has-active-files');
-        this.toggleBtn.title = `端側混合檢索已啟用 (${activeCount}/${this.files.length} 個檔案)`;
-        const badge = document.createElement('span');
-        badge.className = 'rag-file-count-badge';
-        badge.textContent = activeCount;
-        this.toggleBtn.appendChild(badge);
-      } else {
-        this.toggleBtn.classList.remove('has-active-files');
-        this.toggleBtn.title = this.files.length > 0
-          ? '目前未勾選任何 RAG 檔案（開啟右側面板勾選）'
-          : '附加圖片、檔案或管理知識庫';
+      if (this.toggleBtn) {
+        this.toggleBtn.querySelector('.rag-file-count-badge')?.remove();
+        if (activeCount > 0) {
+          this.toggleBtn.classList.add('has-active-files');
+          this.toggleBtn.title = `端側混合檢索已啟用 (${activeCount}/${this.files.length} 個檔案)`;
+          const badge = document.createElement('span');
+          badge.className = 'rag-file-count-badge';
+          badge.textContent = activeCount;
+          this.toggleBtn.appendChild(badge);
+        } else {
+          this.toggleBtn.classList.remove('has-active-files');
+          this.toggleBtn.title = this.files.length > 0
+            ? '目前未勾選任何 RAG 檔案（開啟右側面板勾選）'
+            : '附加圖片、檔案或管理知識庫';
+        }
+      }
+
+      if (this.researchToggleBtn) {
+        this.researchToggleBtn.classList.toggle('has-active-files', activeCount > 0);
+        this.researchToggleBtn.title = activeCount > 0
+          ? `研究時將納入 ${activeCount}/${this.files.length} 個本地知識庫檔案`
+          : '管理並勾選要納入研究的本地知識庫檔案';
+      }
+      if (this.researchBadge) {
+        this.researchBadge.textContent = activeCount;
+        this.researchBadge.classList.toggle('hidden', activeCount === 0);
       }
     }
 

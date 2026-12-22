@@ -212,6 +212,7 @@ class ChatPayload(BaseModel):
     regenerate: bool = False
     thinking_level: str = "auto"  # "instant" | "auto" | "deep"
     room_id: Optional[str] = None
+    history_override: Optional[List[Dict[str, str]]] = None
 
 
 class IntimacyUpdatePayload(BaseModel):
@@ -221,6 +222,7 @@ class IntimacyUpdatePayload(BaseModel):
 class ResearchPayload(BaseModel):
     topic: str
     max_results: int = 20
+    active_files: Optional[List[str]] = None
 
 
 class MemoryItemPayload(BaseModel):
@@ -297,7 +299,14 @@ async def lifespan(_app: FastAPI):
     init_db()
     await _to_thread(_get_chat_model, CHAT_MODEL, MAX_TOKENS)
     await _to_thread(_get_memory_model, MEMORY_MODEL_ID)
-    yield
+    try:
+        yield
+    finally:
+        try:
+            from tts.voicevox import tts as _voicevox_tts
+            await _voicevox_tts.aclose()
+        except Exception:
+            pass
 
 
 app = FastAPI(lifespan=lifespan)
@@ -1147,7 +1156,21 @@ async def _prepare_chat_turn(
         return None, err_msg, 400
 
     history = get_short_term_history(user_id, room_id)
-    if payload.regenerate and history:
+    if payload.history_override is not None:
+        sanitized: List[Dict[str, str]] = []
+        for turn in payload.history_override[-max(1, int(max_memory or MAX_MEMORY)):]:
+            if isinstance(turn, dict):
+                u_txt = str(turn.get("user", "")).strip()
+                b_txt = str(turn.get("bot", "")).strip()
+                if u_txt or b_txt:
+                    sanitized.append({"user": u_txt, "bot": b_txt})
+        key = (user_id, _normalize_room_id(room_id))
+        USER_CHAT_HISTORIES[key] = sanitized
+        USER_CHAT_HISTORIES.move_to_end(key)
+        history = sanitized
+        if key[1] == "default":
+            session["chat_history"] = history[-3:]
+    elif payload.regenerate and history:
         history.pop()
         if room_id == "default":
             session["chat_history"] = history[-3:]
@@ -1703,9 +1726,11 @@ async def start_research(req: Request, payload: ResearchPayload, background: Bac
         user_settings = await fetch_user_settings_dict(user_id)
         tavily_api_key = user_settings["tavilyApiKey"]
         has_local_db = await _to_thread(_has_local_vector_db, topic)
+        active_files = [f for f in (payload.active_files or []) if isinstance(f, str) and f.strip()]
+        has_local_files = len(active_files) > 0
 
-        if not tavily_api_key and not has_local_db:
-            error_msg = f"未偵測到主題「{topic}」的本地知識庫，且未設定 Tavily API Key，無法進行新搜尋。"
+        if not tavily_api_key and not has_local_db and not has_local_files:
+            error_msg = f"未偵測到主題「{topic}」的本地知識庫或已勾選的本地檔案，且未設定 Tavily API Key，無法進行新搜尋。"
             logger.warning(f"[Research] 用戶 {user_id} 請求被阻擋: {error_msg}")
             return JSONResponse(
                 {"success": False, "error": error_msg, "type": "missing_config"},
@@ -1716,11 +1741,24 @@ async def start_research(req: Request, payload: ResearchPayload, background: Bac
         small_llm = user_settings["smallLLM"]
 
         job_id = str(uuid.uuid4())
-        logger.info(f"[Research] 啟動任務 {job_id}: {topic} (用戶: {user_id}, 模型: {smart_llm})")
+        logger.info(
+            f"[Research] 啟動任務 {job_id}: {topic} "
+            f"(用戶: {user_id}, 模型: {smart_llm}, 本地檔案: {len(active_files)})"
+        )
 
         from researcher.service import init_progress, run_research
         init_progress(job_id, topic, total_items=1)
-        background.add_task(run_research, job_id, topic, payload.max_results, user_id, smart_llm, small_llm)
+        background.add_task(
+            run_research,
+            job_id,
+            topic,
+            payload.max_results,
+            user_id,
+            smart_llm,
+            small_llm,
+            None,
+            active_files,
+        )
 
         return JSONResponse({"job_id": job_id, "topic": topic})
 
@@ -1749,6 +1787,7 @@ async def research_api_legacy(req: Request, payload: ResearchPayload):
 
             user_id = ensure_user_id_in_session(req.session)
             user_settings = await fetch_user_settings_dict(user_id)
+            active_files = [f for f in (payload.active_files or []) if isinstance(f, str) and f.strip()]
 
             from researcher.service import run_research
             job_id = str(uuid.uuid4())
@@ -1760,6 +1799,8 @@ async def research_api_legacy(req: Request, payload: ResearchPayload):
                 user_id,
                 user_settings["smartLLM"],
                 user_settings["smallLLM"],
+                None,
+                active_files,
             )
             return JSONResponse(result)
         except Exception as e:
