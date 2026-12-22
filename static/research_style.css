@@ -4476,6 +4476,14 @@ body.light-theme .thinking-option-desc {
   border-radius: 14px;
 }
 
+.chat-message.user .chat-answer-text {
+  cursor: pointer;
+}
+
+.chat-message.user:not(.is-editing):hover {
+  filter: brightness(1.06);
+}
+
 .chat-message.user.is-editing {
   width: min(560px, 88%);
   max-width: 88%;
