@@ -7,8 +7,8 @@
 import os
 import re
 import html
+import logging
 import threading
-import concurrent.futures
 from datetime import datetime
 from typing import Any, List, Tuple, Optional, Callable, Dict
 
@@ -19,6 +19,8 @@ except ImportError:
 
 from mlx_engine import MLXChatModel, get_shared_llm
 import researcher.parsers as parsers
+
+logger = logging.getLogger("research")
 
 # ========================================
 # 參數
@@ -66,11 +68,10 @@ def _normalize_model_arg(model_name: Optional[str]) -> Optional[str]:
 
 def get_content_llm(model_name: Optional[str] = None, is_nested: bool = False) -> MLXChatModel:
     model_name = _normalize_model_arg(model_name)
-    max_tokens = CONTENT_LENGTH_NESTED if is_nested else CONTENT_LENGTH_NORMAL
+    # max_tokens 改為每次呼叫時傳入 (見 generate_content_with_fallback)，避免改動共用模型的預設值
     return get_shared_llm(
         model_name_or_path=model_name,
         temperature=CONTENT_TEMPERATURE,
-        max_tokens=max_tokens,
     )
 
 
@@ -79,7 +80,6 @@ def get_outline_llm(model_name: Optional[str] = None) -> MLXChatModel:
     return get_shared_llm(
         model_name_or_path=model_name,
         temperature=OUTLINE_TEMPERATURE,
-        max_tokens=CONTENT_LENGTH_NORMAL,
     )
 
 
@@ -158,7 +158,7 @@ def is_duplicate_content(
     recent_content = existing_content[-DUPLICATE_RECENT_WINDOW:]
     count = recent_content.count(new_clean)
     if count >= threshold:
-        print(f"[WARN] 檢測到重複內容（出現 {count} 次）: {new_clean[:30]}...")
+        logger.warning(f"檢測到重複內容（出現 {count} 次）: {new_clean[:30]}...")
         return True
     return False
 
@@ -183,14 +183,14 @@ def safe_retriever_invoke(retriever: Any, query: str):
     try:
         return retriever.invoke(query)
     except Exception as e:
-        print(f"[ERROR] 檢索失敗（query={query[:50]}...）: {e}")
+        logger.error(f"檢索失敗（query={query[:50]}...）: {e}")
         return []
 
 
 def print_section_header(title: str):
-    print("\n" + "=" * 60)
-    print(f"  {title}")
-    print("=" * 60)
+    logger.info("=" * 60)
+    logger.info(f"  {title}")
+    logger.info("=" * 60)
 
 
 def normalize_markdown_headings(text: str, expected_level: str = "") -> str:
@@ -236,10 +236,10 @@ def save_report(
             f.write("【報告內容】\n\n")
             f.write(content)
 
-        print(f"\n[INFO] ✅ 報告已成功儲存至 {output_filename}")
+        logger.info(f"✅ 報告已成功儲存至 {output_filename}")
         return output_filename
     except Exception as e:
-        print(f"[ERROR] ❌ 儲存檔案失敗: {e}")
+        logger.error(f"儲存檔案失敗: {e}")
         return None
 
 
@@ -257,6 +257,7 @@ def generate_content_with_fallback(
     existing_content: str = "",
 ) -> Tuple[str, bool]:
     heading_level = "####" if is_nested else "###"
+    max_tokens = CONTENT_LENGTH_NESTED if is_nested else CONTENT_LENGTH_NORMAL
 
     try:
         enhanced_query = enhance_search_query(question, topic)
@@ -287,6 +288,7 @@ def generate_content_with_fallback(
             question=question,
             llm_override=llm,
             heading_level=heading_level,
+            max_tokens=max_tokens,
         )
 
         if not content_result:
@@ -305,8 +307,9 @@ def generate_content_with_fallback(
                         retriever=cached_retriever,
                         question=question,
                         llm_override=llm,
-                        use_strict_mode=False,
+                        use_lenient_mode=True,
                         heading_level=heading_level,
+                        max_tokens=max_tokens,
                     )
                     if not is_content_sufficient(content_result):
                         return "[資料不足，無法提供詳細說明]", False
@@ -321,54 +324,97 @@ def generate_content_with_fallback(
         return content_result, True
 
     except Exception as e:
-        print(f"[ERROR] 生成內容時發生錯誤: {e}")
+        logger.error(f"生成內容時發生錯誤: {e}")
         return f"[生成失敗: {e}]", False
 
 
 # ========================================
-# 並行內容生成函數
+# Markdown → 安全 HTML
 # ========================================
 
-def _process_content_item(
-    item_tuple: Tuple[RAGPipeline, Any, str, str, MLXChatModel, bool, str, Callable, threading.Lock],
-    processed_count: List[int],
-    total_items: int,
-) -> Tuple[str, bool, str]:
-    (
-        pipeline,
-        retriever,
-        question,
-        topic,
-        shared_llm,
-        is_nested,
-        existing_content,
-        progress_callback,
-        progress_lock,
-    ) = item_tuple
+_RE_BOLD = re.compile(r"\*\*(.+?)\*\*")
+_RE_ITALIC = re.compile(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])")
+_RE_CODE = re.compile(r"`([^`]+)`")
+_RE_BULLET = re.compile(r"^\s*[-*•]\s+(.*)$")
+_RE_ORDERED = re.compile(r"^\s*\d+[.)]\s+(.*)$")
 
-    content_result, success = generate_content_with_fallback(
-        pipeline=pipeline,
-        retriever=retriever,
-        question=question,
-        topic=topic,
-        llm=shared_llm,
-        is_nested=is_nested,
-        existing_content=existing_content,
+
+def _inline_md(text: str) -> str:
+    """先跳脫 HTML，再套用行內 Markdown（粗體 / 斜體 / 行內程式碼），確保不會注入標籤"""
+    out = html.escape(text)
+    out = _RE_CODE.sub(r"<code>\1</code>", out)
+    out = _RE_BOLD.sub(r"<strong>\1</strong>", out)
+    out = _RE_ITALIC.sub(r"<em>\1</em>", out)
+    return out
+
+
+def markdown_to_safe_html(text: str) -> str:
+    """極簡 Markdown 轉換：段落 / 無序與有序清單 / 粗體 / 斜體 / 行內程式碼（輸入一律先跳脫）"""
+    blocks: List[str] = []
+    para: List[str] = []
+    list_items: List[str] = []
+    list_tag = ""
+
+    def flush_para():
+        if para:
+            blocks.append("<p>" + "<br>".join(_inline_md(l) for l in para) + "</p>")
+            para.clear()
+
+    def flush_list():
+        nonlocal list_tag
+        if list_items:
+            blocks.append(f"<{list_tag}>" + "".join(f"<li>{i}</li>" for i in list_items) + f"</{list_tag}>")
+            list_items.clear()
+        list_tag = ""
+
+    for raw in (text or "").splitlines():
+        line = raw.rstrip()
+        if not line.strip():
+            flush_para()
+            flush_list()
+            continue
+        mb, mo = _RE_BULLET.match(line), _RE_ORDERED.match(line)
+        if mb or mo:
+            flush_para()
+            tag = "ul" if mb else "ol"
+            if list_tag and list_tag != tag:
+                flush_list()
+            list_tag = tag
+            list_items.append(_inline_md((mb or mo).group(1)))
+        else:
+            flush_list()
+            para.append(line.strip())
+    flush_para()
+    flush_list()
+    return "".join(blocks)
+
+
+def _strip_md(text: str) -> str:
+    """移除 Markdown 標記，供字數統計使用"""
+    return re.sub(r"[*`_#]+", "", text or "")
+
+
+def _render_item(question: str, content: str, success: bool, tag: str) -> str:
+    body = markdown_to_safe_html(content) if success else f'<p class="item-failed">{html.escape(content)}</p>'
+    return (
+        f'<div class="result-card"><{tag}>{html.escape(question)}</{tag}>'
+        f'<div class="result-content">{body}</div></div>\n'
     )
 
-    content_result = normalize_markdown_headings(content_result)
 
-    with progress_lock:
-        processed_count[0] += 1
-        current_count = processed_count[0]
+# ========================================
+# 內容生成函數（循序執行：單一 GPU 無法真正並行，且循序才能讓重複偵測使用最新累積內容）
+# ========================================
 
-    progress_callback(
-        current_count,
-        "生成內容",
-        f"處理進度 {current_count}/{total_items} 個小節：{question[:30]}...",
-    )
-
-    return content_result, success, ""
+def _iter_outline_items(section: Dict) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    for sub in section["subpoints"]:
+        if isinstance(sub, str):
+            items.append({"type": "standard", "question": sub})
+        elif isinstance(sub, dict) and "title" in sub and "subpoints" in sub:
+            for nested in sub["subpoints"]:
+                items.append({"type": "nested", "question": nested, "group_title": sub["title"]})
+    return items
 
 
 def generate_content_concurrently(
@@ -381,142 +427,89 @@ def generate_content_concurrently(
     progress_callback: Callable[[int, str, str], None],
     progress_lock: threading.Lock,
 ) -> Dict[str, Any]:
-    total_items = sum(
-        len(section["subpoints"])
-        + sum(
-            len(sub.get("subpoints", [])) if isinstance(sub, dict) else 0
-            for sub in section["subpoints"]
-        )
-        for section in outline
-    )
+    """依大綱逐項生成內容。函式名稱與參數保留以相容既有呼叫；max_concurrency / progress_lock 已不再使用"""
+    total_items = sum(len(_iter_outline_items(section)) for section in outline)
 
-    processed_count = [0]
+    processed = 0
     cumulative_content = ""
-    full_html_content = ""
+    markdown_parts: List[str] = []
+    html_parts: List[str] = []
     failed_items = 0
+    plain_chars = 0
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_concurrency) as executor:
+    with shared_llm.hold():
         for section_idx, section in enumerate(outline, 1):
             section_title = section.get("title", f"章節 {section_idx}")
-            full_html_content += f"""
-<div class="report-section">
-    <h2 class="section-title">
-        <span class="section-number">{section_idx}.</span> {html.escape(section_title)}
-    </h2>
-"""
-            sub_futures = []
-            for sub in section["subpoints"]:
-                if isinstance(sub, str):
-                    question = sub
-                    task_args = (
-                        pipeline,
-                        retriever,
-                        question,
-                        topic,
-                        shared_llm,
-                        False,
-                        cumulative_content,
-                        progress_callback,
-                        progress_lock,
-                    )
-                    future = executor.submit(_process_content_item, task_args, processed_count, total_items)
-                    sub_futures.append({"type": "standard", "question": question, "future": future})
-                elif isinstance(sub, dict) and "title" in sub and "subpoints" in sub:
-                    for nested in sub["subpoints"]:
-                        question = nested
-                        task_args = (
-                            pipeline,
-                            retriever,
-                            question,
-                            topic,
-                            shared_llm,
-                            True,
-                            cumulative_content,
-                            progress_callback,
-                            progress_lock,
-                        )
-                        future = executor.submit(_process_content_item, task_args, processed_count, total_items)
-                        sub_futures.append(
-                            {
-                                "type": "nested",
-                                "question": question,
-                                "future": future,
-                                "group_title": sub["title"],
-                            }
-                        )
+            html_parts.append(
+                '<div class="report-section">'
+                f'<h2 class="section-title"><span class="section-number">{section_idx}.</span> '
+                f"{html.escape(section_title)}</h2>\n"
+            )
+            markdown_parts.append(f"## {section_idx}. {section_title}\n")
 
-            current_nested_group: Optional[str] = None
-
-            for sub_future_item in sub_futures:
-                question = sub_future_item["question"]
-                future = sub_future_item["future"]
-                item_type = sub_future_item["type"]
-
+            current_group: Optional[str] = None
+            for item in _iter_outline_items(section):
+                question = item["question"]
+                is_nested = item["type"] == "nested"
                 try:
-                    content_result, success, _ = future.result()
-
-                    if success and is_duplicate_content(content_result, cumulative_content):
-                        content_result = "[內容重複，已省略]"
-                        success = False
-
-                    if success:
-                        cumulative_content += content_result + "\n"
-                    else:
-                        failed_items += 1
-
-                    cleaned_content = html.escape(content_result).replace("\n", "<br>")
-                    display_content = cleaned_content if success else html.escape(content_result)
-
-                    if item_type == "standard":
-                        if current_nested_group is not None:
-                            full_html_content += "</div>\n"
-                            current_nested_group = None
-
-                        full_html_content += f"""
-<div class="subsection">
-    <h3>{html.escape(question)}</h3>
-    <div class="subsection-content"><p>{display_content}</p></div>
-</div>
-"""
-                    elif item_type == "nested":
-                        group_title = sub_future_item["group_title"]
-                        if current_nested_group != group_title:
-                            if current_nested_group is not None:
-                                full_html_content += "</div>\n"
-                            full_html_content += f'<div class="nested-section"><h3 class="nested-title">{html.escape(group_title)}</h3>\n'
-                            current_nested_group = group_title
-
-                        full_html_content += f"""
-<div class="nested-item">
-    <h4>{html.escape(question)}</h4>
-    <p>{display_content}</p>
-</div>
-"""
+                    content, success = generate_content_with_fallback(
+                        pipeline=pipeline,
+                        retriever=retriever,
+                        question=question,
+                        topic=topic,
+                        llm=shared_llm,
+                        is_nested=is_nested,
+                        existing_content=cumulative_content,
+                    )
+                    content = normalize_markdown_headings(content)
                 except Exception as e:
-                    print(f"[ERROR] 任務失敗: {e}")
-                    failed_items += 1
-                    error_content = "[生成服務失敗]"
-                    if item_type == "standard":
-                        if current_nested_group is not None:
-                            full_html_content += "</div>\n"
-                            current_nested_group = None
-                        full_html_content += f'<div class="subsection"><h3>{html.escape(question)}</h3><div class="subsection-content"><p>{error_content}</p></div></div>'
-                    elif item_type == "nested":
-                        group_title = sub_future_item["group_title"]
-                        if current_nested_group != group_title:
-                            if current_nested_group is not None:
-                                full_html_content += "</div>\n"
-                            full_html_content += f'<div class="nested-section"><h3 class="nested-title">{html.escape(group_title)}</h3>\n'
-                            current_nested_group = group_title
-                        full_html_content += f'<div class="nested-item"><h4>{html.escape(question)}</h4><p>{error_content}</p></div>'
+                    logger.error(f"任務失敗: {e}")
+                    content, success = "[生成服務失敗]", False
 
-            if current_nested_group is not None:
-                full_html_content += "</div>\n"
-            full_html_content += "</div>\n"
+                if success:
+                    cumulative_content += content + "\n"
+                    plain_chars += len(_strip_md(content).replace("\n", ""))
+                else:
+                    failed_items += 1
+
+                if is_nested:
+                    group = item["group_title"]
+                    if current_group != group:
+                        if current_group is not None:
+                            html_parts.append("</div>\n")
+                        html_parts.append(
+                            f'<div class="nested-section"><h3 class="nested-title">{html.escape(group)}</h3>\n'
+                        )
+                        markdown_parts.append(f"### {group}\n")
+                        current_group = group
+                    html_parts.append(f'<div class="nested-item">{_render_item(question, content, success, "h4")}</div>\n')
+                    markdown_parts.append(f"#### {question}\n\n{content}\n")
+                else:
+                    if current_group is not None:
+                        html_parts.append("</div>\n")
+                        current_group = None
+                    html_parts.append(f'<div class="subsection">{_render_item(question, content, success, "h3")}</div>\n')
+                    markdown_parts.append(f"### {question}\n\n{content}\n")
+
+                processed += 1
+                try:
+                    progress_callback(
+                        processed,
+                        "生成內容",
+                        f"處理進度 {processed}/{total_items} 個小節：{question[:30]}...",
+                    )
+                except Exception:
+                    pass
+
+            if current_group is not None:
+                html_parts.append("</div>\n")
+            html_parts.append("</div>\n")
 
     return {
-        "html_content": full_html_content,
-        "processed_items": processed_count[0],
+        "html_content": "".join(html_parts),
+        "markdown_content": "\n".join(markdown_parts),
+        "word_count": plain_chars,
+        "processed_items": processed,
         "failed_items": failed_items,
         "total_items": total_items,
     }

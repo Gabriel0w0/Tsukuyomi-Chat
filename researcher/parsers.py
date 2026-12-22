@@ -255,6 +255,7 @@ def extract(response_output: str, debug: bool = False) -> List[Dict]:
                 (r'^([αβγδεζηθικλμνξοπρστυφχψω])[.\)]\s*(.+)', lambda m: m.group(2)),
             ]
             
+            _matched_sub = False
             for pattern, extractor in subnumber_patterns:
                 match = re.match(pattern, line, re.IGNORECASE)
                 if match:
@@ -271,9 +272,12 @@ def extract(response_output: str, debug: bool = False) -> List[Dict]:
                         
                         if debug:
                             print(f"       ✔️  編號子項")
+                        _matched_sub = True
                         break
                     except:
                         continue
+            if _matched_sub:
+                continue  # 已處理，避免被縮排子項邏輯重複加入
 
             # 縮排子項偵測
             if indent_level > 0:

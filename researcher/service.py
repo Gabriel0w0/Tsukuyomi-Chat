@@ -39,7 +39,7 @@ def _sanitize_model_id(model_str: Optional[str], fallback: str) -> str:
 
 
 def get_user_settings(user_id: str = "default") -> Dict[str, Any]:
-    """從資料庫讀取用戶設定（支援 WAL 讀取與跨 Session 金鑰自動回退）"""
+    """從資料庫讀取用戶設定（僅使用該用戶自己的金鑰，無則回退環境變數）"""
     default_smart = RESEARCH_MODEL or CHAT_MODEL or "mlx-community/gemma-3-4b-it-4bit"
     default_small = CHAT_MODEL or "mlx-community/gemma-3-4b-it-4bit"
     env_key = os.environ.get("TAVILY_API_KEY", "").strip()
@@ -60,31 +60,17 @@ def get_user_settings(user_id: str = "default") -> Dict[str, Any]:
             )
             row = c.fetchone()
 
-            # 若當前 user_id 無金鑰，自動查找資料庫中最新一筆有效的 tavily_api_key
-            fallback_db_key = ""
-            if not row or not (row["tavily_api_key"] or "").strip():
-                c.execute(
-                    """
-                    SELECT tavily_api_key FROM user_settings
-                    WHERE tavily_api_key IS NOT NULL AND TRIM(tavily_api_key) != ''
-                    ORDER BY updated_at DESC LIMIT 1
-                    """
-                )
-                key_row = c.fetchone()
-                if key_row and key_row["tavily_api_key"]:
-                    fallback_db_key = key_row["tavily_api_key"].strip()
-
             if row:
-                resolved_key = (row["tavily_api_key"] or "").strip() or fallback_db_key or env_key
+                resolved_key = (row["tavily_api_key"] or "").strip() or env_key
                 return {
                     "tavilyApiKey": resolved_key,
                     "smartLLM": _sanitize_model_id(row["smart_llm"], default_smart),
                     "smallLLM": _sanitize_model_id(row["small_llm"], default_small),
                 }
             else:
-                logger.info(f"[Settings] 用戶 {user_id} 尚無個人設定紀錄，使用預設值與回退金鑰")
+                logger.info(f"[Settings] 用戶 {user_id} 尚無個人設定紀錄，使用預設值與環境變數金鑰")
                 return {
-                    "tavilyApiKey": fallback_db_key or env_key,
+                    "tavilyApiKey": env_key,
                     "smartLLM": default_smart,
                     "smallLLM": default_small,
                 }
@@ -166,8 +152,6 @@ def run_research(
         settings = get_user_settings(user_id)
 
         tavily_api_key = (settings.get("tavilyApiKey") or os.environ.get("TAVILY_API_KEY") or "").strip()
-        if tavily_api_key:
-            os.environ["TAVILY_API_KEY"] = tavily_api_key
 
         default_smart = RESEARCH_MODEL or CHAT_MODEL or "mlx-community/gemma-3-4b-it-4bit"
         default_small = CHAT_MODEL or "mlx-community/gemma-3-4b-it-4bit"
@@ -316,11 +300,12 @@ def run_research(
             phase="完成",
             message=f"✅ 已完成 {success_items}/{total_items} 個小節",
             result_html=html_content,
+            result_markdown=results.get("markdown_content", ""),
             stats={
                 "successRate": f"{success_rate:.1f}%",
                 "successItems": success_items,
                 "totalItems": total_items,
-                "wordCount": len(html_content),
+                "wordCount": results.get("word_count", 0),
             },
         )
 

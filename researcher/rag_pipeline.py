@@ -8,25 +8,20 @@ from dataclasses import dataclass
 from typing import List, Optional, Dict, Any
 
 import jieba
-import torch
 import chromadb
 from filelock import FileLock
 from rank_bm25 import BM25Okapi
-from sentence_transformers import SentenceTransformer
+from mlx_engine import get_shared_embedder
 from tavily import TavilyClient
-from deep_translator import GoogleTranslator
+try:  # 選用依賴：缺少時略過英文查詢擴充
+    from deep_translator import GoogleTranslator
+except ImportError:  # pragma: no cover
+    GoogleTranslator = None
 
 # 提示詞模板
 from researcher.prompts import PromptTemps
 
 logger = logging.getLogger("rag_pipeline")
-
-# 自動偵測最佳嵌入裝置：Windows/Linux 優先 CUDA，Apple Silicon 優先 MPS，其餘退回 CPU
-EMBED_DEVICE = (
-    "cuda"
-    if torch.cuda.is_available()
-    else ("mps" if hasattr(torch.backends, "mps") and torch.backends.mps.is_available() else "cpu")
-)
 
 # 過濾模型思考區塊與殘留特殊標籤的正規表示式
 RE_THINK_BLOCK = re.compile(
@@ -70,7 +65,7 @@ class _NativeHybridRetriever:
     def __init__(
         self,
         collection: chromadb.Collection,
-        embedder: SentenceTransformer,
+        embedder,
         all_docs: List[str],
         top_k: int = 5,
         enable_hybrid: bool = True,
@@ -145,17 +140,13 @@ class RAGPipeline:
     版本: 3.0.0 (Zero-LangChain 原生架構：TavilyClient + ChromaDB + SentenceTransformer + BM25Okapi)
     """
 
-    _shared_embedder: Optional[SentenceTransformer] = None
+    _shared_embedder: Optional[Any] = None
     _embed_lock = threading.Lock()
 
     @classmethod
-    def get_shared_embedder(cls, embed_model_name: str = "BAAI/bge-small-zh-v1.5") -> SentenceTransformer:
-        """全程序共用同一個 SentenceTransformer 實例，避免重複載入權重"""
-        with cls._embed_lock:
-            if cls._shared_embedder is None:
-                print(f"[INFO] 🧠 載入原生 Embedding 模型: {embed_model_name} (Device: {EMBED_DEVICE})")
-                cls._shared_embedder = SentenceTransformer(embed_model_name, device=EMBED_DEVICE)
-            return cls._shared_embedder
+    def get_shared_embedder(cls, embed_model_name: str = "BAAI/bge-small-zh-v1.5"):
+        """沿用 mlx_engine 的全域共用 Embedder（與聊天 / 記憶 / 本地 RAG 共用同一實例）"""
+        return get_shared_embedder(embed_model_name)
 
     def __init__(
         self,
@@ -178,13 +169,12 @@ class RAGPipeline:
 
         self.tavily_api_key = (tavily_api_key or os.environ.get("TAVILY_API_KEY") or "").strip()
         if self.tavily_api_key:
-            os.environ["TAVILY_API_KEY"] = self.tavily_api_key
-            print("[INFO] 🔑 已就緒原生 TavilyClient API Key")
+            logger.info("🔑 已就緒原生 TavilyClient API Key")
         else:
-            print("[WARN] ⚠️ 未設定 Tavily API Key，若無本地知識庫將無法執行聯網搜尋")
+            logger.warning("⚠️ 未設定 Tavily API Key，若無本地知識庫將無法執行聯網搜尋")
 
         self.persist_directory = self._generate_db_path(query, base_directory)
-        print(f"[INFO] 📁 向量資料庫路徑: {self.persist_directory}")
+        logger.info(f"📁 向量資料庫路徑: {self.persist_directory}")
 
     def _generate_db_path(self, query: str, base_dir: str) -> str:
         """根據研究主題生成資料庫路徑 (支援模糊比對)"""
@@ -202,7 +192,7 @@ class RAGPipeline:
             candidates = [f for f in os.listdir(base_dir) if f.startswith(safe_prefix)]
             if candidates:
                 fuzzy_path = os.path.join(base_dir, candidates[0])
-                print(f"[INFO] 模糊比對成功！轉向使用現有資料庫: {candidates[0]}")
+                logger.info(f"模糊比對成功！轉向使用現有資料庫: {candidates[0]}")
                 return fuzzy_path
 
         return full_path
@@ -224,35 +214,37 @@ class RAGPipeline:
         sqlite_path = os.path.join(self.persist_directory, "chroma.sqlite3")
 
         if not os.path.exists(sqlite_path):
-            print(f"[WARN] 向量資料庫不存在: {self.persist_directory}")
+            logger.warning(f"向量資料庫不存在: {self.persist_directory}")
             return None
 
         if os.path.getsize(sqlite_path) < 1024:
-            print("[ERROR] 資料庫檔案損壞或為空")
+            logger.error("資料庫檔案損壞或為空")
             return None
 
         try:
-            print(f"[INFO] 載入現存向量資料庫: {self.persist_directory}")
+            logger.info(f"載入現存向量資料庫: {self.persist_directory}")
             collection = self._get_chroma_collection()
             doc_count = collection.count()
             if doc_count == 0:
-                print("[WARN] 資料庫為空，準備重新搜尋")
+                logger.warning("資料庫為空，準備重新搜尋")
                 return None
 
-            print(f"[INFO] ✅ 成功載入 {doc_count} 筆文檔")
+            logger.info(f"✅ 成功載入 {doc_count} 筆文檔")
             return collection
         except Exception as e:
-            print(f"[ERROR] 載入失敗: {e}")
+            logger.error(f"載入失敗: {e}")
             return None
 
     def retrieve_context(self) -> str:
         """使用原生 TavilyClient 搜尋多語系資料"""
-        print("[INFO] 🌐 使用原生 TavilyClient 執行多面向深度檢索中...")
+        logger.info("🌐 使用原生 TavilyClient 執行多面向深度檢索中...")
         all_results = []
         seen_urls = set()
 
         search_queries = [self.query]
         try:
+            if GoogleTranslator is None:
+                raise RuntimeError("deep_translator 未安裝")
             query_en = GoogleTranslator(source="auto", target="en").translate(self.query)
             if query_en and query_en.strip().lower() != self.query.strip().lower():
                 search_queries.append(query_en.strip())
@@ -276,13 +268,13 @@ class RAGPipeline:
                 elif item:
                     all_results.append(str(item))
 
-        print(f"[INFO] 共獲得 {len(all_results)} 筆不重複的搜尋結果。")
+        logger.info(f"共獲得 {len(all_results)} 筆不重複的搜尋結果。")
         return "\n\n".join(all_results)
 
     def tavily_search(self, query: str, max_results: int = 5) -> List[Dict[str, Any]]:
         """執行原生 TavilyClient 檢索"""
         if not self.tavily_api_key:
-            print("[ERROR] 缺少 Tavily API Key，無法執行搜尋")
+            logger.error("缺少 Tavily API Key，無法執行搜尋")
             return []
         try:
             client = TavilyClient(api_key=self.tavily_api_key)
@@ -293,7 +285,7 @@ class RAGPipeline:
                 return response
             return []
         except Exception as e:
-            print(f"[ERROR] Tavily 搜尋失敗 ({query}): {e}")
+            logger.error(f"Tavily 搜尋失敗 ({query}): {e}")
             return []
 
     def split_chunks(self, text: str, chunk_size: int = 600, chunk_overlap: int = 80) -> List[str]:
@@ -362,7 +354,7 @@ class RAGPipeline:
                     embeddings=embeddings,
                     ids=new_ids,
                 )
-                print(f"[INFO] ✅ 已寫入 {len(new_texts)} 筆新知識切片至 ChromaDB")
+                logger.info(f"✅ 已寫入 {len(new_texts)} 筆新知識切片至 ChromaDB")
 
         return collection
 
@@ -373,14 +365,14 @@ class RAGPipeline:
 
     # ==================== 核心模型呼叫封裝 ====================
 
-    def _call_model(self, system_text: str, user_text: str, llm_override=None) -> str:
+    def _call_model(self, system_text: str, user_text: str, llm_override=None, max_tokens: Optional[int] = None) -> str:
         """使用本機 MLXChatModel 進行推論，並自動剝離思考標籤"""
         active_llm = llm_override or self.llm
         messages = [
             {"role": "system", "content": system_text},
             {"role": "user", "content": user_text},
         ]
-        raw_output = active_llm.invoke(messages)
+        raw_output = active_llm.invoke(messages, max_tokens=max_tokens) if max_tokens else active_llm.invoke(messages)
         return _strip_thinking_tags(raw_output)
 
     def run_qa(self, retriever: Any, question: str) -> str:
@@ -417,10 +409,14 @@ class RAGPipeline:
         llm_override=None,
         use_strict_mode: bool = False,
         heading_level: str = "###",
+        use_lenient_mode: bool = False,
+        max_tokens: Optional[int] = None,
     ) -> str:
         """撰寫報告小節內容"""
         try:
-            if use_strict_mode:
+            if use_lenient_mode:
+                prompt_obj = PromptTemps.get_content_prompt_lenient()
+            elif use_strict_mode:
                 prompt_obj = PromptTemps.get_content_prompt_strict()
             else:
                 prompt_obj = PromptTemps.get_content_prompt()
@@ -444,6 +440,7 @@ class RAGPipeline:
             "你是專業的報告撰寫助手，請使用繁體中文直接輸出段落內文。",
             user_prompt,
             llm_override=llm_override,
+            max_tokens=max_tokens,
         )
 
     def execute(self) -> Optional[_NativeHybridRetriever]:
