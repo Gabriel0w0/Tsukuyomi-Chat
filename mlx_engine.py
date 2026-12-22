@@ -1096,7 +1096,19 @@ class ThreadSafeEmbedder:
         self.device = device or _detect_embed_device()
         self._encode_lock = threading.Lock()
         logger.info(f"🧠 載入全域共用 Embedding 模型: {self.model_name} (Device: {self.device})")
-        self._model = SentenceTransformer(self.model_name, device=self.device)
+        # 降低 httpx / httpx2 日誌層級，避免 HF Hub 探測選用檔案的 404 訊息洗版
+        for _noisy in ("httpx", "httpx2"):
+            logging.getLogger(_noisy).setLevel(logging.WARNING)
+        # 優先讀取本機 HuggingFace 快取（零聯網、啟動更快、不觸發 HF_TOKEN 警告），缺檔才聯網下載
+        try:
+            self._model = SentenceTransformer(
+                self.model_name,
+                device=self.device,
+                local_files_only=True,
+            )
+        except Exception:
+            logger.info(f"🌐 本機快取未命中，正在從 HuggingFace 下載 Embedding 模型: {self.model_name}")
+            self._model = SentenceTransformer(self.model_name, device=self.device)
 
     def encode(self, sentences: Any, *args: Any, **kwargs: Any) -> Any:
         with self._encode_lock:
