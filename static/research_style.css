@@ -966,7 +966,6 @@ body.light-theme #intimacy-bar-fill {
   margin: 0 auto;
   padding: 28px 24px 120px;
   box-sizing: border-box;
-  scroll-behavior: smooth;
   background: transparent;
 }
 
@@ -2668,34 +2667,57 @@ summary.chat-thinking-summary:hover {
 
 /* 匯出選單彈窗 */
 .export-menu {
-  background: var(--bg-overlay) !important;
+  position: fixed;
+  inset: 0;
+  background: var(--bg-overlay);
   backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10000;
+  animation: fadeIn 0.2s ease;
 }
 
 .export-menu-content {
-  background: var(--bg-elevated) !important;
-  border: 1px solid var(--border-strong) !important;
-  border-radius: 14px !important;
-  box-shadow: var(--specular), var(--shadow-modal) !important;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 30px;
+  min-width: 300px;
+  box-shadow: var(--specular), var(--shadow-modal);
 }
 
 .export-menu-content h4 {
-  color: var(--text-primary) !important;
+  color: var(--text-primary);
+  margin: 0 0 20px 0;
+  font-size: 1.2rem;
 }
 
 .export-option {
-  background: var(--bg-tertiary) !important;
-  border: 1px solid var(--border-color) !important;
-  color: var(--text-primary) !important;
+  width: 100%;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  padding: 14px 20px;
+  margin: 10px 0;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 1rem;
+  transition: all 0.2s;
 }
 
 .export-option:hover {
-  background: var(--bg-hover) !important;
-  border-color: var(--accent-border) !important;
+  background: var(--bg-hover);
+  border-color: var(--accent-border);
+  transform: translateX(4px);
 }
 
 .export-option i {
-  color: var(--accent-purple) !important;
+  color: var(--accent-purple);
+  font-size: 1.2rem;
 }
 
 /* ========== 13. 設定頁面樣式 ========== */

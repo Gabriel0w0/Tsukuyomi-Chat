@@ -164,7 +164,7 @@ function showToast(message, type = 'info', duration = 3000) {
 
   toast.innerHTML = `
     <i class="fas ${icons[type] || icons.info}"></i>
-    <span>${message}</span>
+    <span>${escapeHtml(message)}</span>
   `;
 
   document.body.appendChild(toast);
@@ -182,6 +182,23 @@ function escapeHtml(text) {
   if (!text) return '';
   const map = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" };
   return String(text).replace(/[&<>"']/g, m => map[m]);
+}
+
+// 僅允許 http / https 協議的外部連結，防範 javascript: / data: XSS
+function isSafeHttpUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url.trim(), window.location.origin);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+// 統一 HTML 清洗（優先使用 DOMPurify）
+function sanitizeHtml(html) {
+  if (!html) return '';
+  return window.DOMPurify ? window.DOMPurify.sanitize(html) : String(html);
 }
 
 // ========== 聊天室 Markdown + KaTeX + 程式碼高亮渲染器 ==========
@@ -516,6 +533,7 @@ function exportResearchToPDF(topic, reportHtml) {
     showToast('目前沒有可匯出的研究報告內容喔～', 'warning');
     return;
   }
+  reportHtml = sanitizeHtml(reportHtml);
 
   const safeTitle = (topic || '未命名研究主題').trim();
   const nowStr = new Date().toLocaleString('zh-TW', {
@@ -746,6 +764,22 @@ function updateIntimacyDisplay() {
   if (barElem) barElem.style.width = `${Math.min(100, Math.max(0, intimacyLevel))}%`;
 }
 
+// 頁面載入時向後端同步最新親密度
+async function syncIntimacyFromServer() {
+  try {
+    const res = await fetch('/get_intimacy', { method: 'GET' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (typeof data.intimacy === 'number') {
+      intimacyLevel = data.intimacy;
+      localStorage.setItem("intimacyLevel", intimacyLevel);
+      updateIntimacyDisplay();
+    }
+  } catch (e) {
+    console.debug('[Intimacy] 同步失敗，沿用本地快取:', e);
+  }
+}
+
 // 更新聊天框內的模型名稱徽章與選單勾選狀態
 function updateChatModelBadge(modelName, syncVision = true) {
   const modelNameEl = document.getElementById('current-model-name');
@@ -793,6 +827,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
   window.closeTerms = closeTerms;
 
   // ========== 2. 背景粒子 ==========
+  let particlesContainer = null;
   if (window.tsParticles) {
     tsParticles.load("particles-js", {
       fpsLimit: 60,
@@ -831,14 +866,61 @@ function updateChatModelBadge(modelName, syncVision = true) {
         }
       },
       detectRetina: true
-    });
+    }).then((container) => {
+      particlesContainer = container || null;
+      window._syncRenderPauseState?.();
+    }).catch(() => {});
   }
 
+  // 依頁面可見性、當前視圖與 Live2D 展開狀態暫停或恢復渲染迴圈，降低閒置 GPU/CPU 消耗
+  window._syncRenderPauseState = function () {
+    const isPageHidden = document.hidden;
+    const chatView = document.getElementById('chat-view');
+    const isChatVisible = !chatView || chatView.classList.contains('active');
+    const isLive2DCollapsed = document.querySelector('.container')?.classList.contains('chat-expanded');
+
+    if (particlesContainer) {
+      if (isPageHidden) {
+        particlesContainer.pause?.();
+      } else {
+        particlesContainer.play?.();
+      }
+    }
+
+    const live2d = window.app?.live2d;
+    if (live2d) {
+      if (isPageHidden || !isChatVisible || isLive2DCollapsed) {
+        live2d.pause();
+      } else {
+        live2d.resume();
+      }
+    }
+  };
+  document.addEventListener('visibilitychange', () => window._syncRenderPauseState?.());
+
   // ========== 3. Live2D 控制器 ==========
+  const EMOTION_MOTION_MAP = {
+    joy: 'Tap',
+    happy: 'Tap',
+    excited: 'Tap',
+    love: 'Tap',
+    smile: 'Tap',
+    shy: 'FlickUp',
+    blush: 'FlickUp',
+    cute: 'FlickUp',
+    embarrassed: 'FlickUp',
+    nervous: 'FlickUp',
+    sad: 'FlickDown',
+    angry: 'Flick@Body',
+    surprised: 'Flick',
+    neutral: 'Idle'
+  };
+
   class Live2DController {
     constructor() {
       this.model = null;
       this.app = null;
+      this.isPaused = false;
     }
 
     async init() {
@@ -866,9 +948,22 @@ function updateChatModelBadge(modelName, syncVision = true) {
         this.app.stage.addChild(this.model);
         this.app.renderer.render(this.app.stage);
         window.addEventListener("resize", () => this.handleResize());
+        window._syncRenderPauseState?.();
       } catch (err) {
         console.error("載入 Live2D 模型失敗:", err);
       }
+    }
+
+    pause() {
+      if (!this.app?.ticker || this.isPaused) return;
+      this.app.ticker.stop();
+      this.isPaused = true;
+    }
+
+    resume() {
+      if (!this.app?.ticker || !this.isPaused) return;
+      this.app.ticker.start();
+      this.isPaused = false;
     }
 
     handleResize() {
@@ -882,12 +977,19 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
 
     playMotion(motionName) {
-      if (!this.model) return;
+      if (!this.model || this.isPaused) return;
       try {
         this.model.motion(motionName);
       } catch (err) {
         console.error("播放動作失敗:", err);
       }
+    }
+
+    playEmotion(emotionTag) {
+      if (!emotionTag) return;
+      const key = String(emotionTag).trim().toLowerCase();
+      const motion = EMOTION_MOTION_MAP[key];
+      if (motion) this.playMotion(motion);
     }
   }
 
@@ -897,6 +999,15 @@ function updateChatModelBadge(modelName, syncVision = true) {
   const EMOTION_TAG_REGEX = /\[(?:emotion|mood|feeling|joy|sad|angry|neutral|cute|shy|happy|blush|smile|love|excited|surprised|nervous|embarrassed)(?:\s*[:：]\s*[a-zA-Z0-9_\s-]+)?\]/gi;
   // 匹配句首任何 [xxx:yyy] 形式的角色狀態標籤（如 [action:wave]）
   const LEADING_COLON_TAG_REGEX = /^\s*\[[a-zA-Z_-]+\s*[:：]\s*[a-zA-Z0-9_\s-]+\]\s*/;
+
+  function extractEmotionTag(text) {
+    if (!text) return null;
+    const explicit = text.match(/\[(?:emotion|mood|feeling)\s*[:：]\s*([a-zA-Z0-9_-]+)\]/i);
+    if (explicit && explicit[1]) return explicit[1].toLowerCase();
+    const shorthand = text.match(/\[(joy|sad|angry|neutral|cute|shy|happy|blush|smile|love|excited|surprised|nervous|embarrassed)(?:\s*[:：]\s*([a-zA-Z0-9_-]+))?\]/i);
+    if (shorthand) return (shorthand[2] || shorthand[1]).toLowerCase();
+    return null;
+  }
 
   function removeEmotionTag(text) {
     if (!text) return "";
@@ -1002,7 +1113,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
     sourcesDiv.innerHTML = '<span><i class="fa-solid fa-bookmark"></i> 參考來源：</span>';
 
     sources.forEach(src => {
-      if (src.url) {
+      if (src.url && isSafeHttpUrl(src.url)) {
         const a = document.createElement('a');
         a.href = src.url;
         a.target = '_blank';
@@ -1011,11 +1122,11 @@ function updateChatModelBadge(modelName, syncVision = true) {
         a.textContent = src.title || src.url;
         a.title = src.title || src.url;
         sourcesDiv.appendChild(a);
-      } else if (src.title) {
+      } else if (src.title || src.url) {
         const span = document.createElement('span');
         span.className = 'chat-source-link';
-        span.textContent = src.title;
-        span.title = src.title;
+        span.textContent = src.title || src.url;
+        span.title = src.title || src.url;
         sourcesDiv.appendChild(span);
       }
     });
@@ -1376,6 +1487,83 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.renderMessages();
     }
 
+    isNearBottom(threshold = 80) {
+      if (!this.chatMessages) return true;
+      const distance =
+        this.chatMessages.scrollHeight -
+        this.chatMessages.scrollTop -
+        this.chatMessages.clientHeight;
+      return distance <= threshold;
+    }
+
+    scrollToBottom(force = false) {
+      if (!this.chatMessages) return;
+      if (force || this.isNearBottom()) {
+        this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
+      }
+    }
+
+    buildMessageActionsBar(msg, finalAnswer, isLastBotMsg) {
+      const hasStats = msg.role === 'bot' && Boolean(msg.stats);
+      if (!finalAnswer && !isLastBotMsg && !hasStats) return null;
+
+      const actionsBar = document.createElement('div');
+      actionsBar.className = 'chat-message-actions';
+
+      if (finalAnswer) {
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'msg-action-btn';
+        copyBtn.title = '複製訊息';
+        copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i>';
+        const isUser = msg.role === 'user';
+        copyBtn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(finalAnswer);
+            copyBtn.classList.add('copied');
+            copyBtn.innerHTML = isUser
+              ? '<i class="fa-solid fa-check"></i>'
+              : '<i class="fa-solid fa-check"></i> <span>已複製</span>';
+            setTimeout(() => {
+              copyBtn.classList.remove('copied');
+              copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i>';
+            }, 1600);
+          } catch {
+            showToast('複製失敗，請手動選取複製', 'warning');
+          }
+        });
+        actionsBar.appendChild(copyBtn);
+      }
+
+      if (isLastBotMsg) {
+        const regenBtn = document.createElement('button');
+        regenBtn.type = 'button';
+        regenBtn.className = 'msg-action-btn msg-regen-btn';
+        regenBtn.title = '重新生成回覆';
+        regenBtn.innerHTML = '<i class="fa-solid fa-rotate-right"></i>';
+        regenBtn.addEventListener('click', () => this.regenerateLastResponse());
+        actionsBar.appendChild(regenBtn);
+      }
+
+      if (hasStats) {
+        const statsBtn = document.createElement('button');
+        statsBtn.type = 'button';
+        statsBtn.className = 'msg-action-btn msg-stats-btn';
+        statsBtn.title = '查看推理統計資訊';
+        statsBtn.innerHTML = `
+          <svg class="stats-inline-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <rect x="2.2" y="2.2" width="15.6" height="15.6" rx="3.2" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M5.5 12.2L8.3 9.2L10.8 11.4L14.5 7.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Generation stats</span>
+        `;
+        statsBtn.addEventListener('click', () => openInferenceStatsModal(msg.stats));
+        actionsBar.appendChild(statsBtn);
+      }
+
+      return actionsBar;
+    }
+
     renderMessages() {
       if (!this.currentRoom || !this.chatMessages) return;
       this.stopActiveTypeWriter();
@@ -1446,65 +1634,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
           idx === messages.length - 1 &&
           idx > 0 &&
           messages[idx - 1]?.role === 'user';
-        const hasStats = msg.role === 'bot' && Boolean(msg.stats);
-
-        if (finalAnswer || isLastBotMsg || hasStats) {
-          const actionsBar = document.createElement('div');
-          actionsBar.className = 'chat-message-actions';
-
-          if (finalAnswer) {
-            const copyBtn = document.createElement('button');
-            copyBtn.type = 'button';
-            copyBtn.className = 'msg-action-btn';
-            copyBtn.title = '複製訊息';
-            copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i>';
-            const isUser = msg.role === 'user';
-            copyBtn.addEventListener('click', async () => {
-              try {
-                await navigator.clipboard.writeText(finalAnswer);
-                copyBtn.classList.add('copied');
-                copyBtn.innerHTML = isUser
-                  ? '<i class="fa-solid fa-check"></i>'
-                  : '<i class="fa-solid fa-check"></i> <span>已複製</span>';
-                setTimeout(() => {
-                  copyBtn.classList.remove('copied');
-                  copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i>';
-                }, 1600);
-              } catch {
-                showToast('複製失敗，請手動選取複製', 'warning');
-              }
-            });
-            actionsBar.appendChild(copyBtn);
-          }
-
-          if (isLastBotMsg) {
-            const regenBtn = document.createElement('button');
-            regenBtn.type = 'button';
-            regenBtn.className = 'msg-action-btn';
-            regenBtn.title = '重新生成回覆';
-            regenBtn.innerHTML = '<i class="fa-solid fa-rotate-right"></i>';
-            regenBtn.addEventListener('click', () => this.regenerateLastResponse());
-            actionsBar.appendChild(regenBtn);
-          }
-
-          if (hasStats) {
-            const statsBtn = document.createElement('button');
-            statsBtn.type = 'button';
-            statsBtn.className = 'msg-action-btn msg-stats-btn';
-            statsBtn.title = '查看推理統計資訊';
-            statsBtn.innerHTML = `
-              <svg class="stats-inline-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                <rect x="2.2" y="2.2" width="15.6" height="15.6" rx="3.2" stroke="currentColor" stroke-width="1.6"/>
-                <path d="M5.5 12.2L8.3 9.2L10.8 11.4L14.5 7.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-              <span>Generation stats</span>
-            `;
-            statsBtn.addEventListener('click', () => openInferenceStatsModal(msg.stats));
-            actionsBar.appendChild(statsBtn);
-          }
-
-          div.appendChild(actionsBar);
-        }
+        const actionsBar = this.buildMessageActionsBar(msg, finalAnswer, isLastBotMsg);
+        if (actionsBar) div.appendChild(actionsBar);
 
         this.chatMessages.appendChild(div);
       });
@@ -1521,7 +1652,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       }
 
       if (isTyping) this.showTyping();
-      this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
+      this.scrollToBottom(true);
     }
 
     sendMessage() {
@@ -1683,6 +1814,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       let rawAccumulated = "";
       let lastMdRenderTime = 0;
       let finalSources = [];
+      let sourcesEl = null;
 
       const handleStreamLine = (line) => {
         if (!line.trim()) return;
@@ -1694,8 +1826,12 @@ function updateChatModelBadge(modelName, syncVision = true) {
           }
           finalSources = event.sources || [];
           const sourcesDiv = createSourcesElement(finalSources);
-          if (sourcesDiv) bubble.appendChild(sourcesDiv);
+          if (sourcesDiv) {
+            sourcesEl = sourcesDiv;
+            bubble.appendChild(sourcesDiv);
+          }
         } else if (event.type === 'token') {
+          const shouldScroll = this.currentRoom === targetRoom && this.isNearBottom();
           this.hideTyping();
           if (this.currentRoom === targetRoom) {
             bubble.style.display = '';
@@ -1723,27 +1859,68 @@ function updateChatModelBadge(modelName, syncVision = true) {
             }
           }
 
-          if (this.currentRoom === targetRoom) {
-            this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
+          if (shouldScroll) {
+            this.scrollToBottom(true);
           }
         } else if (event.type === 'done') {
+          const detectedEmotion = extractEmotionTag(event.reply || rawAccumulated);
+          if (detectedEmotion) {
+            window.app?.live2d?.playEmotion(detectedEmotion);
+          }
+
           const cleanReply = removeEmotionTag(event.reply || '');
           const cleanThinking = event.thinking || '';
+          const resolvedSources = event.sources || finalSources;
 
           if (!this.data[targetRoom]) {
             this.data[targetRoom] = { messages: [], pinned: false };
           }
-          this.data[targetRoom].messages.push({
+          const botMsg = {
             role: 'bot',
             text: cleanReply,
             thinking: cleanThinking,
-            sources: event.sources || finalSources,
+            sources: resolvedSources,
             stats: event.stats || null
-          });
+          };
+          this.data[targetRoom].messages.push(botMsg);
           this.saveData();
 
           if (this.currentRoom === targetRoom) {
-            this.renderMessages();
+            // 增量完成現有氣泡，避免重建整個聊天室 DOM 與重跑全部 KaTeX/Highlight
+            const shouldScroll = this.isNearBottom();
+            this.hideTyping();
+            bubble.style.display = '';
+
+            if (cleanThinking) {
+              detailsEl.style.display = '';
+              detailsEl.open = false;
+              summaryEl.innerHTML = '<i class="fa-solid fa-circle-nodes"></i> <span>月讀醬的深度思考過程</span>';
+              thinkingContentEl.textContent = cleanThinking;
+            } else {
+              detailsEl.remove();
+            }
+
+            if (cleanReply) {
+              renderMarkdownToElement(answerNode, cleanReply);
+            } else {
+              answerNode.remove();
+            }
+
+            if (Array.isArray(resolvedSources) && resolvedSources.length > 0 && !sourcesEl) {
+              sourcesEl = createSourcesElement(resolvedSources);
+              if (sourcesEl) bubble.appendChild(sourcesEl);
+            }
+
+            // 移除舊訊息上的「重新生成」按鈕，只保留在最新一則 Bot 回覆
+            this.chatMessages?.querySelectorAll('.msg-regen-btn').forEach(btn => btn.remove());
+            const msgs = this.data[targetRoom].messages;
+            const isLastBotMsg = msgs.length >= 2 && msgs[msgs.length - 2]?.role === 'user';
+            const actionsBar = this.buildMessageActionsBar(botMsg, cleanReply, isLastBotMsg);
+            if (actionsBar) bubble.appendChild(actionsBar);
+
+            if (shouldScroll) {
+              this.scrollToBottom(true);
+            }
           } else {
             bubble.remove();
           }
@@ -1782,6 +1959,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
           body: JSON.stringify({
             message: message,
             images: images,
+            room_id: targetRoom,
             use_search: this.useWebSearch,
             use_local_rag: activeFiles.length > 0,
             active_files: activeFiles,
@@ -1972,7 +2150,11 @@ function updateChatModelBadge(modelName, syncVision = true) {
       ];
       this.saveData();
       this.renderMessages();
-      fetch('/clear_session', { method: 'POST' }).catch(() => {});
+      fetch('/clear_session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ room_id: this.currentRoom })
+      }).catch(() => {});
     }
 
     async clearAllMemory() {
@@ -2227,13 +2409,14 @@ function updateChatModelBadge(modelName, syncVision = true) {
       localStorage.setItem(this.storageKey, JSON.stringify(this.history));
     }
 
-    addItem(query, result) {
+    addItem(query, result, markdown = '') {
       const item = {
         id: Date.now(),
         query: query,
         timestamp: new Date().toISOString(),
         summary: result.substring(0, 100) + '...',
-        fullResult: result
+        fullResult: result,
+        markdown: markdown || ''
       };
 
       this.history.unshift(item);
@@ -2322,8 +2505,14 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.renderHistory();
     }
 
-    clearAll() {
-      if (confirm('確定要清除所有研究紀錄嗎？')) {
+    async clearAll() {
+      const ok = await showCustomConfirm({
+        title: '清除研究紀錄',
+        message: '確定要清除所有研究紀錄嗎？此操作無法復原。',
+        confirmText: '確定清除',
+        danger: true
+      });
+      if (ok) {
         this.history = [];
         this.saveHistory();
         this.renderHistory();
@@ -2335,7 +2524,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
       const emptyState = document.getElementById('emptyState');
       if (resultsContainer) {
         resultsContainer.dataset.topic = item.query || '未命名研究';
-        resultsContainer.innerHTML = item.fullResult;
+        resultsContainer.dataset.markdown = item.markdown || '';
+        resultsContainer.innerHTML = sanitizeHtml(item.fullResult || '');
         resultsContainer.scrollTop = 0;
       }
       emptyState?.classList.add('hidden');
@@ -2353,61 +2543,6 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
 
     showExportMenu() {
-      if (!document.getElementById('export-menu-styles')) {
-        const style = document.createElement('style');
-        style.id = 'export-menu-styles';
-        style.textContent = `
-          .export-menu {
-            position: fixed;
-            inset: 0;
-            background: rgba(0, 0, 0, 0.7);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            z-index: 10000;
-            animation: fadeIn 0.2s ease;
-          }
-          .export-menu-content {
-            background: var(--bg-secondary);
-            border: 1px solid var(--border-color);
-            border-radius: 16px;
-            padding: 30px;
-            min-width: 300px;
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
-          }
-          .export-menu-content h4 {
-            color: var(--accent-purple);
-            margin: 0 0 20px 0;
-            font-size: 1.2rem;
-          }
-          .export-option {
-            width: 100%;
-            background: var(--bg-tertiary);
-            border: 1px solid var(--border-color);
-            color: var(--text-primary);
-            padding: 14px 20px;
-            margin: 10px 0;
-            border-radius: 8px;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            font-size: 1rem;
-            transition: all 0.2s;
-          }
-          .export-option:hover {
-            background: var(--bg-primary);
-            border-color: var(--accent-purple);
-            transform: translateX(4px);
-          }
-          .export-option i {
-            color: var(--accent-pink);
-            font-size: 1.2rem;
-          }
-        `;
-        document.head.appendChild(style);
-      }
-
       const menu = document.createElement('div');
       menu.className = 'export-menu';
       menu.innerHTML = `
@@ -2470,13 +2605,14 @@ function updateChatModelBadge(modelName, syncVision = true) {
       }
 
       const content = cloned.innerText.trim();
+      const rawMarkdown = (resultsContainer.dataset.markdown || '').trim();
       const timestamp = new Date().toISOString().split('T')[0];
 
       let data, filename, mimeType;
 
       switch (format) {
         case 'markdown':
-          data = `# ${query}\n\n**生成時間:** ${new Date().toLocaleString('zh-TW')}\n\n---\n\n${content}\n`;
+          data = `# ${query}\n\n**生成時間:** ${new Date().toLocaleString('zh-TW')}\n\n---\n\n${rawMarkdown || content}\n`;
           filename = `research_${timestamp}.md`;
           mimeType = 'text/markdown';
           break;
@@ -2558,10 +2694,13 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.showLoading(query);
 
       try {
+        const depth = document.getElementById('searchDepth')?.value || 'standard';
+        const maxResults = depth === 'deep' ? 25 : 15;
+
         const startResp = await fetch('/research/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ topic: query, max_results: 15 })
+          body: JSON.stringify({ topic: query, max_results: maxResults })
         });
 
         if (!startResp.ok) {
@@ -2588,83 +2727,81 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
 
     async pollProgress(jobId, query, progressMgr) {
-      return new Promise((resolve, reject) => {
-        let pollCount = 0;
-        const maxPolls = 1200; // 20 分鐘
+      const maxPolls = 1200; // 20 分鐘
+      const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
-        const pollTimer = setInterval(async () => {
-          pollCount++;
-          if (pollCount > maxPolls) {
-            clearInterval(pollTimer);
-            reject(new Error('研究任務超時（超過 20 分鐘）'));
+      for (let pollCount = 1; pollCount <= maxPolls; pollCount++) {
+        await delay(1000);
+        try {
+          const resp = await fetch(`/research/progress/${jobId}`);
+          if (!resp.ok) continue;
+
+          const progress = await resp.json();
+          if (progress.status === 'not_found') {
+            throw new Error('查無此研究任務');
+          }
+
+          const total = progress.total || 1;
+          const current = progress.current || 0;
+          const percent = Math.round((current / total) * 100);
+
+          progressMgr?.updateProgress(
+            percent,
+            progress.phase || '研究中',
+            progress.message || `正在處理 ${current}/${total} 個項目...`
+          );
+
+          if (progress.status === "completed") {
+            const stats = progress.stats || {
+              successRate: percent,
+              successItems: current,
+              totalItems: total,
+              wordCount: progress.result_html ? progress.result_html.length : 0
+            };
+
+            const hasContent = progress.result_html && progress.result_html.trim().length > 0;
+            const resultMarkdown = progress.result_markdown || '';
+            if (hasContent) {
+              this.showResults({
+                success: true,
+                html: progress.result_html,
+                markdown: resultMarkdown,
+                stats: stats,
+                topic: query
+              });
+
+              window.researcherManagers?.historyManager?.addItem(
+                query,
+                progress.result_html,
+                resultMarkdown
+              );
+              window.researcherManagers?.searchSuggestion?.saveToHistory(query);
+              showToast("研究完成！✨", "success");
+            } else {
+              this.showError("後端回傳的研究報告內容為空");
+            }
+
+            progressMgr?.complete();
+            AppState.isResearching = false;
+            this.enableControls();
             return;
+          } else if (progress.status === 'failed') {
+            const errorMsg = progress.error || '研究過程發生未知錯誤';
+            this.showError(errorMsg);
+            progressMgr?.stop();
+            AppState.isResearching = false;
+            this.enableControls();
+            throw new Error(errorMsg);
           }
-
-          try {
-            const resp = await fetch(`/research/progress/${jobId}`);
-            if (!resp.ok) return;
-
-            const progress = await resp.json();
-            if (progress.status === 'not_found') {
-              clearInterval(pollTimer);
-              reject(new Error('查無此研究任務'));
-              return;
-            }
-
-            const total = progress.total || 1;
-            const current = progress.current || 0;
-            const percent = Math.round((current / total) * 100);
-
-            progressMgr?.updateProgress(
-              percent,
-              progress.phase || '研究中',
-              progress.message || `正在處理 ${current}/${total} 個項目...`
-            );
-
-            if (progress.status === "completed") {
-              clearInterval(pollTimer);
-
-              const stats = progress.stats || {
-                successRate: percent,
-                successItems: current,
-                totalItems: total,
-                wordCount: progress.result_html ? progress.result_html.length : 0
-              };
-
-              const hasContent = progress.result_html && progress.result_html.trim().length > 0;
-              if (hasContent) {
-                this.showResults({
-                  success: true,
-                  html: progress.result_html,
-                  stats: stats,
-                  topic: query
-                });
-
-                window.researcherManagers?.historyManager?.addItem(query, progress.result_html);
-                window.researcherManagers?.searchSuggestion?.saveToHistory(query);
-                showToast("研究完成！✨", "success");
-              } else {
-                this.showError("後端回傳的研究報告內容為空");
-              }
-
-              progressMgr?.complete();
-              AppState.isResearching = false;
-              this.enableControls();
-              resolve();
-            } else if (progress.status === 'failed') {
-              clearInterval(pollTimer);
-              const errorMsg = progress.error || '研究過程發生未知錯誤';
-              this.showError(errorMsg);
-              progressMgr?.stop();
-              AppState.isResearching = false;
-              this.enableControls();
-              reject(new Error(errorMsg));
-            }
-          } catch (err) {
-            console.error('[Progress] 查詢進度失敗:', err);
+        } catch (err) {
+          if (err?.message === '查無此研究任務' || !AppState.isResearching) {
+            throw err;
           }
-        }, 1000);
-      });
+          console.error('[Progress] 查詢進度失敗:', err);
+        }
+      }
+
+      throw new Error('研究任務超時（超過 20 分鐘）');
     }
 
     showLoading(query) {
@@ -2686,14 +2823,15 @@ function updateChatModelBadge(modelName, syncVision = true) {
     showResults(data) {
       if (!this.resultsContainer) return;
       if (data.topic) this.resultsContainer.dataset.topic = data.topic;
+      this.resultsContainer.dataset.markdown = data.markdown || '';
 
       const stats = data.stats || {};
       const successRate = typeof stats.successRate === 'number'
-        ? stats.successRate.toFixed(1)
-        : (stats.successRate || "0.0");
-      const wordCount = stats.wordCount || 0;
-      const successItems = stats.successItems || 0;
-      const totalItems = stats.totalItems || 0;
+        ? `${stats.successRate.toFixed(1)}%`
+        : escapeHtml(stats.successRate || "0.0%");
+      const wordCount = Number(stats.wordCount) || 0;
+      const successItems = Number(stats.successItems) || 0;
+      const totalItems = Number(stats.totalItems) || 0;
 
       const statsHtml = `
         <div class="research-stats">
@@ -2712,7 +2850,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
         </div>
       `;
 
-      this.resultsContainer.innerHTML = statsHtml + (data.html || "");
+      this.resultsContainer.innerHTML = statsHtml + sanitizeHtml(data.html || "");
       this.resultsContainer.scrollTop = 0;
     }
 
@@ -3103,7 +3241,13 @@ function updateChatModelBadge(modelName, syncVision = true) {
           showToast(`${AppState.getBusyReason()}，請稍候喔～`, 'warning');
           return;
         }
-        if (!confirm('確定要清空月讀醬的所有長期記憶嗎？')) return;
+        const ok = await showCustomConfirm({
+          title: '清空長期記憶',
+          message: '確定要清空月讀醬的所有長期記憶嗎？此操作無法復原。',
+          confirmText: '確定清空',
+          danger: true
+        });
+        if (!ok) return;
         try {
           await fetch('/clear_memory', { method: 'POST' });
           this.facts = [];
@@ -3339,9 +3483,13 @@ function updateChatModelBadge(modelName, syncVision = true) {
         const intimacy = document.getElementById('intimacy-display');
         if (intimacy) intimacy.style.left = '';
 
-        requestAnimationFrame(() => window.app?.live2d?.handleResize());
+        requestAnimationFrame(() => {
+          window.app?.live2d?.handleResize();
+          window._syncRenderPauseState?.();
+        });
         setTimeout(() => {
           window.app?.live2d?.handleResize();
+          window._syncRenderPauseState?.();
         }, 400);
       };
 
@@ -3438,6 +3586,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
     };
 
     updateIntimacyDisplay();
+    syncIntimacyFromServer();
   });
 })();
 
@@ -3488,6 +3637,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
     setNavActive(viewName);
     localStorage.setItem('currentView', viewName);
+    window._syncRenderPauseState?.();
   };
 
   document.addEventListener('DOMContentLoaded', function () {
