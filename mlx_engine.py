@@ -16,8 +16,9 @@ import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Union
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 from PIL import Image, ImageOps
 
@@ -44,6 +45,10 @@ IS_APPLE_SILICON = (sys.platform == "darwin" and platform.machine() == "arm64")
 BACKEND = "none"
 HAS_MLX_VLM = False
 HAS_TORCH_VLM = False
+_VLM_TPL_ACCEPTS_THINKING = False
+_VLM_GEN_ACCEPTS_SKIP_SPECIAL = False
+_StopEventCriteria: Optional[Any] = None
+StoppingCriteriaList: Optional[Any] = None
 
 if IS_APPLE_SILICON:
     try:
@@ -65,6 +70,20 @@ if IS_APPLE_SILICON:
             from mlx_vlm.utils import load_config as vlm_load_config
 
             HAS_MLX_VLM = True
+            try:
+                _tpl_params = inspect.signature(vlm_apply_chat_template).parameters
+                _VLM_TPL_ACCEPTS_THINKING = "enable_thinking" in _tpl_params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in _tpl_params.values()
+                )
+            except (TypeError, ValueError):
+                _VLM_TPL_ACCEPTS_THINKING = False
+
+            try:
+                _gen_params = inspect.signature(vlm_stream_generate).parameters
+                _VLM_GEN_ACCEPTS_SKIP_SPECIAL = "skip_special_tokens" in _gen_params
+            except (TypeError, ValueError):
+                _VLM_GEN_ACCEPTS_SKIP_SPECIAL = False
+
             logger.info("👁️ 已偵測到 mlx-vlm，支援 Gemma 3 / Gemma 4 多模態視覺推論")
         except ImportError:
             logger.warning("⚠️ 未安裝 mlx-vlm，視覺辨識功能暫時停用（請執行 `uv pip install mlx-vlm`）")
@@ -78,8 +97,24 @@ if BACKEND == "none":
             AutoModelForCausalLM,
             AutoTokenizer,
             BitsAndBytesConfig,
+            StoppingCriteria,
+            StoppingCriteriaList as _HFStoppingCriteriaList,
             TextIteratorStreamer,
         )
+
+        StoppingCriteriaList = _HFStoppingCriteriaList
+
+        class _TorchStopEventCriteria(StoppingCriteria):
+            """在每個生成步檢查 stop_event，確保前端按下停止或命中結束標記時立即釋放 CUDA"""
+
+            def __init__(self, stop_event: threading.Event):
+                super().__init__()
+                self._stop_event = stop_event
+
+            def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> bool:
+                return self._stop_event.is_set()
+
+        _StopEventCriteria = _TorchStopEventCriteria
 
         try:
             from transformers import AutoModelForImageTextToText, AutoProcessor
@@ -201,6 +236,96 @@ def decode_base64_images(
     return pil_images
 
 
+_STOP_PREFIXES = frozenset(
+    s[:k] for s in STOP_STRINGS for k in range(1, len(s))
+)
+_MAX_STOP_PREFIX_LEN = max((len(p) for p in _STOP_PREFIXES), default=0)
+
+
+class _SlidingTokenDecoder:
+    """
+    O(1) 滑動視窗增量 Token 解碼器（專為 mlx-vlm 多位元組中文 / Emoji 與 SentencePiece 前導空白設計）
+    將視窗長度嚴格限制在 max_window 內，避免原本每步對全量 generated_token_ids 重解造成的 O(N^2) 掉速。
+    """
+
+    def __init__(self, raw_tokenizer: Any, max_window: int = 24, anchor_tokens: int = 6):
+        self._tokenizer = raw_tokenizer
+        self._max_window = max(12, max_window)
+        self._anchor_tokens = max(4, min(anchor_tokens, self._max_window // 2))
+        self._window_ids: List[int] = []
+        self._emitted_len: int = 0
+
+    @property
+    def has_tokens(self) -> bool:
+        return bool(self._window_ids)
+
+    def push(self, tok_id: int) -> str:
+        self._window_ids.append(tok_id)
+        decoded = self._tokenizer.decode(self._window_ids, skip_special_tokens=False)
+        safe_decoded = decoded.rstrip("\ufffd")
+
+        if len(safe_decoded) > self._emitted_len:
+            chunk = safe_decoded[self._emitted_len :]
+            self._emitted_len = len(safe_decoded)
+        else:
+            chunk = ""
+
+        # 當尾端無未閉合的 UTF-8 殘缺字元且視窗達上限時，自動尋找落在合法 UTF-8 邊界的錨點無損裁切
+        if len(self._window_ids) >= self._max_window and not decoded.endswith("\ufffd"):
+            upper = min(self._anchor_tokens + 6, len(self._window_ids))
+            for anchor_len in range(self._anchor_tokens, upper):
+                tail_ids = self._window_ids[-anchor_len:]
+                tail_decoded = self._tokenizer.decode(tail_ids, skip_special_tokens=False)
+                if "\ufffd" not in tail_decoded and safe_decoded.endswith(tail_decoded):
+                    self._window_ids = tail_ids
+                    self._emitted_len = len(tail_decoded)
+                    break
+
+        return chunk
+
+
+class _StreamStopFilter:
+    """
+    串流結束控制符攔截器：
+    - 自動濾除 <bos> / <pad>
+    - 暫存尾端疑似 STOP_STRINGS 的半截前綴（如 '<end_of'），一旦下一塊補齊 '<end_of_turn>' 立即無殘留截斷停止；
+      若下一塊並非結束符（如 '<think>'），則立刻無損吐出暫存字元。
+    """
+
+    def __init__(self):
+        self._pending = ""
+
+    def feed(self, chunk: str) -> Tuple[str, bool]:
+        cleaned = chunk.replace("<bos>", "").replace("<pad>", "")
+        if not cleaned:
+            return "", False
+
+        buf = self._pending + cleaned
+        hit_indices = [buf.find(s) for s in STOP_STRINGS if s in buf]
+        if hit_indices:
+            cut_idx = min(hit_indices)
+            self._pending = ""
+            return buf[:cut_idx], True
+
+        max_k = min(_MAX_STOP_PREFIX_LEN, len(buf))
+        for k in range(max_k, 0, -1):
+            suffix = buf[-k:]
+            if suffix in _STOP_PREFIXES:
+                self._pending = suffix
+                return buf[:-k], False
+
+        self._pending = ""
+        return buf, False
+
+    def flush(self) -> str:
+        rem = self._pending
+        self._pending = ""
+        for stop_tok in STOP_STRINGS:
+            if stop_tok in rem:
+                rem = rem.split(stop_tok)[0]
+        return rem
+
+
 # ==================== 3. 跨平台統一模型封裝類別 ====================
 class MLXChatModel:
     # 全程序唯一的單一常駐 GPU 執行緒，確保 MLX Stream 與 CUDA Context 執行緒安全
@@ -233,6 +358,9 @@ class MLXChatModel:
         self.supports_vision = False
         self.processor: Optional[Any] = None
         self.vlm_config: Optional[Any] = None
+        self._unloaded = False
+        self._active_leases = 0
+        self._lease_cond = threading.Condition()
 
         want_vision = (
             enable_vision
@@ -350,9 +478,33 @@ class MLXChatModel:
             f"(Vision: {self.supports_vision}, Stop IDs: {self._stop_token_ids})"
         )
 
+    @contextmanager
+    def hold(self):
+        """標記模型處於使用中（例如長流程研究或串流期間），防止中途被熱切換執行緒強行卸載"""
+        with self._lease_cond:
+            self._active_leases += 1
+        try:
+            yield self
+        finally:
+            with self._lease_cond:
+                self._active_leases = max(0, self._active_leases - 1)
+                if self._active_leases == 0:
+                    self._lease_cond.notify_all()
+
+    def wait_until_idle(self, timeout: Optional[float] = 120.0) -> bool:
+        """等待所有進行中的推論租約釋放後才允許卸載權重"""
+        with self._lease_cond:
+            if self._active_leases <= 0:
+                return True
+            logger.info(
+                f"⏳ 等待模型 '{self.actual_model_id}' 完成進行中的推論任務 (active={self._active_leases})..."
+            )
+            return self._lease_cond.wait_for(lambda: self._active_leases <= 0, timeout=timeout)
+
     def unload(self):
         """主動斷開底層模型權重與 Processor/Tokenizer 參照，立即釋放顯存"""
         logger.info(f"🧹 正在卸載模型權重並釋放記憶體: {self.actual_model_id}")
+        self._unloaded = True
         self.model = None
         self.tokenizer = None
         self.processor = None
@@ -491,16 +643,8 @@ class MLXChatModel:
         if BACKEND == "mlx" and HAS_MLX_VLM and self.processor is not None:
             cfg = self.vlm_config or getattr(self.model, "config", None)
             vlm_tpl_kwargs: Dict[str, Any] = {"num_images": num_images}
-            if use_thinking is not None:
-                try:
-                    tpl_params = inspect.signature(vlm_apply_chat_template).parameters
-                    if "enable_thinking" in tpl_params or any(
-                        p.kind == inspect.Parameter.VAR_KEYWORD
-                        for p in tpl_params.values()
-                    ):
-                        vlm_tpl_kwargs["enable_thinking"] = use_thinking
-                except (TypeError, ValueError):
-                    pass
+            if use_thinking is not None and _VLM_TPL_ACCEPTS_THINKING:
+                vlm_tpl_kwargs["enable_thinking"] = use_thinking
 
             for candidate_msgs in (chat_msgs, self._merge_system_messages(chat_msgs)):
                 try:
@@ -576,6 +720,27 @@ class MLXChatModel:
         enable_thinking: Optional[bool] = None,
     ) -> Iterator[str]:
         """跨平台逐字串流推論（自動依模型能力處理純文字／視覺多模態，支援即時中斷）"""
+        if self._unloaded or self.model is None:
+            logger.info(
+                f"🔄 偵測到舊模型實例已卸載，自動重新取得共用實例: {self.model_name_or_path}"
+            )
+            fresh_llm = get_shared_llm(
+                model_name_or_path=self.model_name_or_path,
+                temperature=self.default_temperature,
+                top_p=self.default_top_p,
+                max_tokens=self.max_tokens,
+            )
+            yield from fresh_llm.stream_invoke(
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                images=images,
+                stop_event=stop_event,
+                enable_thinking=enable_thinking,
+            )
+            return
+
         pil_images = decode_base64_images(images)
         if pil_images and not self.supports_vision:
             raise ValueError(
@@ -594,22 +759,33 @@ class MLXChatModel:
         local_stop = stop_event or threading.Event()
         token_queue: queue.Queue = queue.Queue()
 
+        with self._lease_cond:
+            self._active_leases += 1
+
+        def _release_worker_lease():
+            with self._lease_cond:
+                self._active_leases = max(0, self._active_leases - 1)
+                if self._active_leases == 0:
+                    self._lease_cond.notify_all()
+
         def _run_stream_in_worker():
             chunk_count = 0
             try:
                 with self._gpu_lock:
+                    if self._unloaded or self.model is None:
+                        raise RuntimeError(f"模型 ({self.actual_model_id}) 已卸載，請重新發送請求。")
+
                     if BACKEND == "mlx":
                         stream = self._ensure_mlx_stream()
                         with mx.stream(stream):
-                            tail_window = ""
+                            stop_filter = _StreamStopFilter()
+                            hit_stop = False
                             raw_tokenizer = getattr(self.tokenizer, "_tokenizer", self.tokenizer)
-                            use_incremental_decode = (
-                                self.is_vlm
-                                and HAS_MLX_VLM
-                                and hasattr(raw_tokenizer, "decode")
+                            sliding_decoder: Optional[_SlidingTokenDecoder] = (
+                                _SlidingTokenDecoder(raw_tokenizer)
+                                if (self.is_vlm and HAS_MLX_VLM and hasattr(raw_tokenizer, "decode"))
+                                else None
                             )
-                            generated_token_ids: List[int] = []
-                            emitted_text_len = 0
 
                             if self.is_vlm and HAS_MLX_VLM:
                                 vlm_gen_kwargs: Dict[str, Any] = {
@@ -618,12 +794,8 @@ class MLXChatModel:
                                     "temperature": temp,
                                     "top_p": tp,
                                 }
-                                try:
-                                    vlm_sig = inspect.signature(vlm_stream_generate).parameters
-                                    if "skip_special_tokens" in vlm_sig:
-                                        vlm_gen_kwargs["skip_special_tokens"] = False
-                                except (TypeError, ValueError):
-                                    pass
+                                if _VLM_GEN_ACCEPTS_SKIP_SPECIAL:
+                                    vlm_gen_kwargs["skip_special_tokens"] = False
 
                                 gen_iter = vlm_stream_generate(
                                     self.model,
@@ -654,23 +826,13 @@ class MLXChatModel:
                                         tok_id = None
 
                                 if tok_id is not None and tok_id in self._stop_token_ids:
+                                    hit_stop = True
                                     break
 
-                                # 針對 mlx-vlm 直接依 token ID 做 UTF-8 安全增量解碼，
-                                # 繞過 StreamingDetokenizer 對無空白中文語句的緩衝
-                                if use_incremental_decode and tok_id is not None:
-                                    generated_token_ids.append(tok_id)
-                                    decoded_full = raw_tokenizer.decode(
-                                        generated_token_ids,
-                                        skip_special_tokens=False,
-                                    )
-                                    safe_decoded = decoded_full.rstrip("\ufffd")
-                                    if len(safe_decoded) > emitted_text_len:
-                                        chunk = safe_decoded[emitted_text_len:]
-                                        emitted_text_len = len(safe_decoded)
-                                    else:
-                                        chunk = ""
-                                elif not (use_incremental_decode and generated_token_ids):
+                                # O(1) 滑動視窗 UTF-8 安全增量解碼，消除長文推理 O(N^2) 重複解碼掉速
+                                if sliding_decoder is not None and tok_id is not None:
+                                    chunk = sliding_decoder.push(tok_id)
+                                elif not (sliding_decoder is not None and sliding_decoder.has_tokens):
                                     chunk = response.text if hasattr(response, "text") else str(response)
                                 else:
                                     chunk = ""
@@ -678,15 +840,19 @@ class MLXChatModel:
                                 if not chunk:
                                     continue
 
-                                tail_window = (tail_window + chunk)[-40:]
-                                if any(s in tail_window for s in STOP_STRINGS):
-                                    clean_piece = self._truncate_at_stop_strings(chunk)
-                                    if clean_piece:
-                                        chunk_count += 1
-                                        token_queue.put(("token", str(clean_piece)))
+                                emit_piece, should_stop = stop_filter.feed(chunk)
+                                if emit_piece:
+                                    chunk_count += 1
+                                    token_queue.put(("token", str(emit_piece)))
+                                if should_stop:
+                                    hit_stop = True
                                     break
-                                chunk_count += 1
-                                token_queue.put(("token", str(chunk)))
+
+                            if not local_stop.is_set() and not hit_stop:
+                                tail_rem = stop_filter.flush()
+                                if tail_rem:
+                                    chunk_count += 1
+                                    token_queue.put(("token", str(tail_rem)))
                             mx.eval()
                     else:
                         if self.is_vlm and pil_images and self.processor is not None:
@@ -710,7 +876,7 @@ class MLXChatModel:
                             if self._stop_token_ids
                             else [self.tokenizer.eos_token_id]
                         )
-                        gen_kwargs = dict(
+                        gen_kwargs: Dict[str, Any] = dict(
                             **inputs,
                             streamer=streamer,
                             max_new_tokens=tokens_limit,
@@ -720,29 +886,44 @@ class MLXChatModel:
                             eos_token_id=eos_ids,
                             pad_token_id=self.tokenizer.eos_token_id,
                         )
+                        if _StopEventCriteria is not None and StoppingCriteriaList is not None:
+                            gen_kwargs["stopping_criteria"] = StoppingCriteriaList(
+                                [_StopEventCriteria(local_stop)]
+                            )
 
                         def _torch_gen():
-                            with torch.no_grad():
-                                self.model.generate(**gen_kwargs)
+                            try:
+                                with torch.no_grad():
+                                    self.model.generate(**gen_kwargs)
+                            except Exception as gen_err:
+                                if not local_stop.is_set():
+                                    logger.error(f"[TORCH Generate] 推論異常: {gen_err}", exc_info=True)
+                                    streamer.end()
 
                         gen_thread = threading.Thread(target=_torch_gen, daemon=True)
                         gen_thread.start()
-                        tail_window = ""
-                        for chunk in streamer:
-                            if local_stop.is_set():
-                                break
-                            tail_window = (tail_window + chunk)[-40:]
-                            if any(s in tail_window for s in STOP_STRINGS):
-                                clean_piece = self._truncate_at_stop_strings(chunk)
-                                if clean_piece:
+                        stop_filter = _StreamStopFilter()
+                        hit_stop = False
+                        try:
+                            for chunk in streamer:
+                                if local_stop.is_set():
+                                    break
+                                emit_piece, should_stop = stop_filter.feed(chunk)
+                                if emit_piece:
                                     chunk_count += 1
-                                    token_queue.put(("token", str(clean_piece)))
-                                break
-                            cleaned_chunk = chunk.replace("<bos>", "").replace("<pad>", "")
-                            if cleaned_chunk:
-                                chunk_count += 1
-                                token_queue.put(("token", str(cleaned_chunk)))
-                        gen_thread.join(timeout=2.0)
+                                    token_queue.put(("token", str(emit_piece)))
+                                if should_stop:
+                                    hit_stop = True
+                                    local_stop.set()
+                                    break
+                            if not local_stop.is_set() and not hit_stop:
+                                tail_rem = stop_filter.flush()
+                                if tail_rem:
+                                    chunk_count += 1
+                                    token_queue.put(("token", str(tail_rem)))
+                        finally:
+                            local_stop.set()
+                            gen_thread.join(timeout=5.0)
 
                 mode_tag = f"{BACKEND.upper()}{'-VLM' if self.is_vlm else ''}"
                 logger.info(f"[{mode_tag}] 串流結束，共送出 {chunk_count} 個 chunk")
@@ -750,9 +931,14 @@ class MLXChatModel:
                 logger.error(f"[{BACKEND.upper()} Worker] 串流推論發生錯誤: {e}", exc_info=True)
                 token_queue.put(("error", str(e)))
             finally:
+                _release_worker_lease()
                 token_queue.put(("eof", ""))
 
-        self._gpu_executor.submit(_run_stream_in_worker)
+        try:
+            self._gpu_executor.submit(_run_stream_in_worker)
+        except Exception:
+            _release_worker_lease()
+            raise
 
         try:
             while True:
@@ -796,7 +982,7 @@ def get_shared_llm(
     top_p: float = 0.85,
     max_tokens: int = 4096,
 ) -> MLXChatModel:
-    """取得或動態切換全域共用的主模型實例（嚴格保證先卸載舊權重、再載入新模型）"""
+    """取得或動態切換全域共用的主模型實例（嚴格保證等待進行中任務完成並先卸載舊權重、再載入新模型）"""
     global _shared_llm_instance
     with _instance_lock:
         if not model_name_or_path:
@@ -806,6 +992,7 @@ def get_shared_llm(
 
         if (
             _shared_llm_instance is None
+            or _shared_llm_instance._unloaded
             or _shared_llm_instance.model_name_or_path != model_name_or_path
         ):
             if _shared_llm_instance is not None:
@@ -814,6 +1001,9 @@ def get_shared_llm(
                 )
                 old_instance = _shared_llm_instance
                 _shared_llm_instance = None
+
+                # 等待舊模型完成任何持有的推論租約，避免中途把權重清空導致背景任務崩潰
+                old_instance.wait_until_idle(timeout=120.0)
 
                 def _cleanup_in_worker():
                     nonlocal old_instance
@@ -831,6 +1021,12 @@ def get_shared_llm(
                 max_tokens=max_tokens,
                 enable_vision=True,
             )
+        else:
+            # 複用同一模型時，同步更新呼叫端要求的預設生成參數
+            _shared_llm_instance.default_temperature = temperature
+            _shared_llm_instance.default_top_p = top_p
+            _shared_llm_instance.max_tokens = max_tokens
+
         return _shared_llm_instance
 
 
@@ -842,6 +1038,7 @@ def get_memory_llm(model_name_or_path: Optional[str] = None) -> MLXChatModel:
     with _memory_lock:
         if (
             _memory_llm_instance is None
+            or _memory_llm_instance._unloaded
             or _memory_llm_instance.model_name_or_path != target_model
         ):
             if _memory_llm_instance is not None:
@@ -850,6 +1047,7 @@ def get_memory_llm(model_name_or_path: Optional[str] = None) -> MLXChatModel:
                 )
                 old_mem = _memory_llm_instance
                 _memory_llm_instance = None
+                old_mem.wait_until_idle(timeout=60.0)
 
                 def _cleanup_mem():
                     nonlocal old_mem
@@ -868,3 +1066,56 @@ def get_memory_llm(model_name_or_path: Optional[str] = None) -> MLXChatModel:
                 enable_vision=False,
             )
         return _memory_llm_instance
+
+
+# ==================== 5. 全程序共用且執行緒安全的 Embedding 單例 ====================
+def _detect_embed_device() -> str:
+    try:
+        import torch as _torch
+
+        if _torch.cuda.is_available():
+            return "cuda"
+        if hasattr(_torch.backends, "mps") and _torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        pass
+    return "cpu"
+
+
+class ThreadSafeEmbedder:
+    """
+    執行緒安全的 SentenceTransformer 共用封裝：
+    - 統一供 MemorySystemManager、LocalFileRAGManager 與 Researcher RAGPipeline 共用唯一實例，消除 3 倍重複記憶體佔用。
+    - 對 .encode() 加鎖，避免多執行緒同時操作 PyTorch MPS / CUDA 引發 Command Buffer 競爭崩潰。
+    """
+
+    def __init__(self, model_name: str, device: Optional[str] = None):
+        from sentence_transformers import SentenceTransformer
+
+        self.model_name = model_name
+        self.device = device or _detect_embed_device()
+        self._encode_lock = threading.Lock()
+        logger.info(f"🧠 載入全域共用 Embedding 模型: {self.model_name} (Device: {self.device})")
+        self._model = SentenceTransformer(self.model_name, device=self.device)
+
+    def encode(self, sentences: Any, *args: Any, **kwargs: Any) -> Any:
+        with self._encode_lock:
+            return self._model.encode(sentences, *args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._model, name)
+
+
+_shared_embedders: Dict[str, ThreadSafeEmbedder] = {}
+_embedder_lock = threading.Lock()
+
+
+def get_shared_embedder(
+    embed_model_name: str = "BAAI/bge-small-zh-v1.5",
+) -> ThreadSafeEmbedder:
+    """取得全程序唯一的執行緒安全 Embedding 模型實例"""
+    key = (embed_model_name or "BAAI/bge-small-zh-v1.5").strip()
+    with _embedder_lock:
+        if key not in _shared_embedders:
+            _shared_embedders[key] = ThreadSafeEmbedder(key)
+        return _shared_embedders[key]

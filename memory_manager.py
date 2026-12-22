@@ -17,25 +17,19 @@ import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import jieba
-import torch
 import chromadb
 from rank_bm25 import BM25Okapi
-from sentence_transformers import SentenceTransformer
 
 from config import DB_FILE, MAX_FACTS_PER_USER
+from mlx_engine import get_shared_embedder
 from utils.regex import extract_facts
 
 logger = logging.getLogger("memory_manager")
 
 MEMORY_VECTOR_DIR = os.path.join(os.getcwd(), "user_memory_vectors")
-EMBED_DEVICE = (
-    "cuda"
-    if torch.cuda.is_available()
-    else ("mps" if hasattr(torch.backends, "mps") and torch.backends.mps.is_available() else "cpu")
-)
 
 VALID_MEMORY_TYPES = {"core", "episodic", "preference"}
 
@@ -49,6 +43,9 @@ _INVALID_MEMORY_RE = re.compile(
     r"([？?]$|(?:是什麼|是幾號|幾月幾號|是多少|是誰|在哪裡|嗎|呢)[？?]?$|\|\s*類型\s*=)",
     re.IGNORECASE,
 )
+_RE_ENG_NUM = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*|\d+")
+_RE_CJK = re.compile(r"[\u4e00-\u9fff]+")
+_RE_SAFE_UID = re.compile(r"[^a-zA-Z0-9_-]")
 
 
 def _is_valid_memory_content(text: str) -> bool:
@@ -61,8 +58,8 @@ def _is_valid_memory_content(text: str) -> bool:
 
 
 def _tokenize_zh_en(text: str) -> List[str]:
-    tokens = re.findall(r"[a-zA-Z_][a-zA-Z0-9_]*|\d+", text.lower())
-    for seg in re.findall(r"[\u4e00-\u9fff]+", text):
+    tokens = _RE_ENG_NUM.findall(text.lower())
+    for seg in _RE_CJK.findall(text):
         tokens.extend(t.strip() for t in jieba.cut(seg) if t.strip())
     return tokens if tokens else [text.lower()]
 
@@ -88,9 +85,14 @@ class MemorySystemManager:
     def __init__(self, db_file: str = DB_FILE, embed_model_name: str = "BAAI/bge-small-zh-v1.5"):
         self.db_file = db_file
         self.embed_model_name = embed_model_name
-        self._embedder: Optional[SentenceTransformer] = None
+        self._embedder: Optional[Any] = None
         self._embed_lock = threading.Lock()
         self._db_lock = threading.Lock()
+        self._chroma_lock = threading.Lock()
+        self._clients: Dict[str, Any] = {}
+        self._collections: Dict[str, chromadb.Collection] = {}
+        self._migrated_users: Set[str] = set()
+        self._token_cache: Dict[str, Tuple[str, List[str]]] = {}
 
         os.makedirs(MEMORY_VECTOR_DIR, exist_ok=True)
         self._init_schema()
@@ -102,21 +104,11 @@ class MemorySystemManager:
                 cls._instance = cls()
             return cls._instance
 
-    def _get_embedder(self) -> SentenceTransformer:
-        """優先複用 LocalFileRAGManager 的 SentenceTransformer 單例，避免重複佔用記憶體"""
+    def _get_embedder(self) -> Any:
+        """統一透過 mlx_engine.get_shared_embedder() 複用全程序唯一且執行緒安全的 BGE Embedding 單例"""
         with self._embed_lock:
-            if self._embedder is not None:
-                return self._embedder
-            try:
-                from local_file_rag import LocalFileRAGManager
-                if LocalFileRAGManager._instance is not None:
-                    self._embedder = LocalFileRAGManager._instance.embedder
-                    logger.info("[MemorySys] 已複用 LocalFileRAGManager 的 BGE Embedding 實例")
-                    return self._embedder
-            except Exception:
-                pass
-            logger.info(f"[MemorySys] 載入獨立 Embedding 模型: {self.embed_model_name} ({EMBED_DEVICE})")
-            self._embedder = SentenceTransformer(self.embed_model_name, device=EMBED_DEVICE)
+            if self._embedder is None:
+                self._embedder = get_shared_embedder(self.embed_model_name)
             return self._embedder
 
     @contextmanager
@@ -124,7 +116,6 @@ class MemorySystemManager:
         conn = sqlite3.connect(self.db_file, timeout=30.0)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA journal_mode=WAL;")
             yield conn
             conn.commit()
         except Exception:
@@ -135,6 +126,7 @@ class MemorySystemManager:
 
     def _init_schema(self) -> None:
         with self._get_conn() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS memory_items (
@@ -156,14 +148,23 @@ class MemorySystemManager:
             )
 
     def _get_collection(self, user_id: str) -> chromadb.Collection:
-        safe_uid = re.sub(r"[^a-zA-Z0-9_-]", "_", user_id)
-        u_dir = os.path.join(MEMORY_VECTOR_DIR, safe_uid)
-        os.makedirs(u_dir, exist_ok=True)
-        client = chromadb.PersistentClient(path=u_dir)
-        return client.get_or_create_collection(
-            name="long_term_memories",
-            metadata={"hnsw:space": "cosine"},
-        )
+        safe_uid = _RE_SAFE_UID.sub("_", user_id)
+        with self._chroma_lock:
+            cached = self._collections.get(safe_uid)
+            if cached is not None:
+                return cached
+            u_dir = os.path.join(MEMORY_VECTOR_DIR, safe_uid)
+            os.makedirs(u_dir, exist_ok=True)
+            client = self._clients.get(safe_uid)
+            if client is None:
+                client = chromadb.PersistentClient(path=u_dir)
+                self._clients[safe_uid] = client
+            col = client.get_or_create_collection(
+                name="long_term_memories",
+                metadata={"hnsw:space": "cosine"},
+            )
+            self._collections[safe_uid] = col
+            return col
 
     def _upsert_vector(self, user_id: str, mem_id: str, content: str, mem_type: str, importance: int) -> None:
         try:
@@ -192,28 +193,42 @@ class MemorySystemManager:
 
     def ensure_migrated(self, user_id: str) -> None:
         """若舊表 user_memory 有 facts 且新表 memory_items 尚無紀錄，自動無痛遷移"""
+        if user_id in self._migrated_users:
+            return
+
         with self._db_lock:
+            if user_id in self._migrated_users:
+                return
+            migrated: List[Tuple[str, str]] = []
             with self._get_conn() as conn:
                 c = conn.cursor()
                 c.execute("SELECT COUNT(1) AS cnt FROM memory_items WHERE user_id = ?", (user_id,))
                 if c.fetchone()["cnt"] > 0:
+                    self._migrated_users.add(user_id)
                     return
 
-                c.execute("SELECT facts FROM user_memory WHERE user_id = ?", (user_id,))
-                row = c.fetchone()
+                try:
+                    c.execute("SELECT facts FROM user_memory WHERE user_id = ?", (user_id,))
+                    row = c.fetchone()
+                except sqlite3.OperationalError:
+                    self._migrated_users.add(user_id)
+                    return
+
                 if not row or not row["facts"]:
+                    self._migrated_users.add(user_id)
                     return
 
                 try:
                     old_facts = json.loads(row["facts"])
                 except Exception:
+                    self._migrated_users.add(user_id)
                     return
 
                 if not isinstance(old_facts, list) or not old_facts:
+                    self._migrated_users.add(user_id)
                     return
 
                 now = time.time()
-                migrated: List[Tuple[str, str]] = []
                 for f in old_facts:
                     text = str(f).strip()
                     if not text:
@@ -229,11 +244,24 @@ class MemorySystemManager:
                     )
                     migrated.append((mid, text))
 
-            for mid, text in migrated:
-                self._upsert_vector(user_id, mid, text, "core", 7)
+            self._migrated_users.add(user_id)
 
-            if migrated:
-                logger.info(f"[MemorySys] 已將使用者 {user_id} 的 {len(migrated)} 條舊記憶遷移至 memory_items")
+        if migrated:
+            try:
+                embedder = self._get_embedder()
+                mids = [mid for mid, _ in migrated]
+                texts = [text for _, text in migrated]
+                vecs = embedder.encode(texts, normalize_embeddings=True).tolist()
+                col = self._get_collection(user_id)
+                col.upsert(
+                    ids=mids,
+                    documents=texts,
+                    embeddings=vecs,
+                    metadatas=[{"memory_type": "core", "importance": 7} for _ in migrated],
+                )
+            except Exception as e:
+                logger.error(f"[MemorySys] 批次遷移 Chroma 向量失敗: {e}")
+            logger.info(f"[MemorySys] 已將使用者 {user_id} 的 {len(migrated)} 條舊記憶遷移至 memory_items")
 
     # ==================== 1. Storage CRUD（供 UI 與內部共用） ====================
 
@@ -336,6 +364,7 @@ class MemorySystemManager:
                     (now, mem_id, user_id),
                 )
                 affected = cur.rowcount
+        self._token_cache.pop(mem_id, None)
         if affected > 0:
             self._delete_vector(user_id, [mem_id])
             return True
@@ -364,7 +393,20 @@ class MemorySystemManager:
                 ).fetchall()
                 ids = [r["id"] for r in rows]
                 conn.execute("DELETE FROM memory_items WHERE user_id = ?", (user_id,))
+            self._migrated_users.discard(user_id)
+        for mid in ids:
+            self._token_cache.pop(mid, None)
         self._delete_vector(user_id, ids)
+
+    def _get_tokens_cached(self, mem_id: str, content: str) -> List[str]:
+        cached = self._token_cache.get(mem_id)
+        if cached is not None and cached[0] == content:
+            return cached[1]
+        tokens = _tokenize_zh_en(content)
+        if len(self._token_cache) >= 2000:
+            self._token_cache.clear()
+        self._token_cache[mem_id] = (content, tokens)
+        return tokens
 
     def _evict_if_needed(self, user_id: str, max_facts: int) -> None:
         """淘汰重要度最低且最久未存取的非核心記憶"""
@@ -394,7 +436,6 @@ class MemorySystemManager:
         core_limit: int = 6,
         is_recall_query: bool = False,
     ) -> Dict[str, List[Dict[str, Any]]]:
-        self.ensure_migrated(user_id)
         all_active = self.list_active_memories(user_id)
         if not all_active:
             return {"core": [], "recalled": []}
@@ -405,9 +446,10 @@ class MemorySystemManager:
         ][:core_limit]
         core_ids = {m["id"] for m in core_items}
 
-        # B. 其餘記憶進行混合檢索 + 複合排序（若為純記憶回想查詢，放寬召回上限）
+        # B. 其餘記憶進行混合檢索 + 複合排序（若無文字查詢或無候選池則直接回傳 Core）
         pool = [m for m in all_active if m["id"] not in core_ids]
-        if not pool:
+        clean_query = (query or "").strip()
+        if not pool or not clean_query:
             return {"core": core_items, "recalled": []}
 
         effective_k = max(top_k, 12) if is_recall_query else top_k
@@ -417,7 +459,7 @@ class MemorySystemManager:
         vec_sim: Dict[str, float] = {}
         try:
             embedder = self._get_embedder()
-            q_vec = embedder.encode([query], normalize_embeddings=True).tolist()
+            q_vec = embedder.encode([clean_query], normalize_embeddings=True).tolist()
             col = self._get_collection(user_id)
             n_res = min(max(effective_k * 3, 15), len(all_active))
             res = col.query(query_embeddings=q_vec, n_results=n_res, include=["distances"])
@@ -429,13 +471,13 @@ class MemorySystemManager:
         except Exception as e:
             logger.warning(f"[MemorySys] 向量召回降級: {e}")
 
-        # B2. BM25 關鍵字分數
+        # B2. BM25 關鍵字分數（複用記憶斷詞快取）
         bm25_sim: Dict[str, float] = {}
         try:
-            tokenized = [_tokenize_zh_en(m["content"]) for m in pool]
+            tokenized = [self._get_tokens_cached(m["id"], m["content"]) for m in pool]
             if any(tokenized):
                 bm25 = BM25Okapi(tokenized)
-                raw_scores = bm25.get_scores(_tokenize_zh_en(query))
+                raw_scores = bm25.get_scores(_tokenize_zh_en(clean_query))
                 max_s = float(max(raw_scores)) if len(raw_scores) > 0 else 0.0
                 if max_s > 0:
                     for m, s in zip(pool, raw_scores):

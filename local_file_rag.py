@@ -12,29 +12,27 @@ import hashlib
 import logging
 import threading
 from dataclasses import dataclass
-from typing import List, Dict, Any, Tuple, Optional
+from typing import List, Dict, Any, Tuple, Optional, FrozenSet
 
 import jieba
-import torch
 import chromadb
 from pypdf import PdfReader
 from rank_bm25 import BM25Okapi
-from sentence_transformers import SentenceTransformer
+
+from mlx_engine import get_shared_embedder
 
 logger = logging.getLogger("local_file_rag")
-
-# 自動偵測最佳嵌入裝置：Windows/Linux 優先 CUDA，macOS 可用 MPS 或 CPU
-EMBED_DEVICE = (
-    "cuda"
-    if torch.cuda.is_available()
-    else ("mps" if hasattr(torch.backends, "mps") and torch.backends.mps.is_available() else "cpu")
-)
 
 UPLOAD_DIR = os.path.join(os.getcwd(), "user_uploads")
 VECTOR_DIR = os.path.join(os.getcwd(), "user_file_vectors")
 
 CODE_EXTENSIONS = {".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hxx", ".py", ".js", ".ts", ".java", ".rs", ".go"}
 TEXT_EXTENSIONS = {".md", ".txt", ".tex", ".json", ".yaml", ".yml", ".cmake"}
+
+_RE_ENG_CODE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*|\d+")
+_RE_CJK = re.compile(r"[\u4e00-\u9fff]+")
+_RE_SAFE_UID = re.compile(r"[^a-zA-Z0-9_-]")
+_RE_SAFE_FILENAME = re.compile(r'[\\/:*?"<>|]+')
 
 
 @dataclass
@@ -49,11 +47,8 @@ def _hybrid_code_and_text_tokenizer(text: str) -> List[str]:
     專為 C++ 程式碼、arXiv 英文論文與繁體中文設計的混合分詞器：
     保留變數名稱 (如 bellman_ford, max_depth)、LaTeX 符號與英文單字，並對中文使用 jieba
     """
-    tokens = []
-    eng_and_code = re.findall(r"[a-zA-Z_][a-zA-Z0-9_]*|\d+", text.lower())
-    tokens.extend(eng_and_code)
-    chinese_segments = re.findall(r"[\u4e00-\u9fff]+", text)
-    for seg in chinese_segments:
+    tokens = _RE_ENG_CODE.findall(text.lower())
+    for seg in _RE_CJK.findall(text):
         tokens.extend(tok.strip() for tok in jieba.cut(seg) if tok.strip())
     return tokens if tokens else [text.lower()]
 
@@ -95,10 +90,20 @@ class LocalFileRAGManager:
     _lock = threading.Lock()
 
     def __init__(self, embed_model_name: str = "BAAI/bge-small-zh-v1.5"):
-        logger.info(f"[LocalRAG] 載入原生 Embedding 模型: {embed_model_name} (Device: {EMBED_DEVICE})")
         os.makedirs(UPLOAD_DIR, exist_ok=True)
         os.makedirs(VECTOR_DIR, exist_ok=True)
-        self.embedder = SentenceTransformer(embed_model_name, device=EMBED_DEVICE)
+        self.embedder = get_shared_embedder(embed_model_name)
+
+        self._cache_lock = threading.Lock()
+        self._clients: Dict[str, Any] = {}
+        self._collections: Dict[str, chromadb.Collection] = {}
+        # 快取每位使用者的文件切片與預斷詞結果: user_id -> [(cid, text, meta, tokens), ...]
+        self._corpus_cache: Dict[str, List[Tuple[str, str, Dict[str, Any], List[str]]]] = {}
+        # 快取對應 active_files 組合的 BM25Okapi: (user_id, frozenset|None) -> (filtered_items, id_to_item, bm25)
+        self._bm25_cache: Dict[
+            Tuple[str, Optional[FrozenSet[str]]],
+            Tuple[List[Tuple[str, str, Dict[str, Any]]], Dict[str, Tuple[str, Dict[str, Any]]], Optional[BM25Okapi]],
+        ] = {}
 
     @classmethod
     def get_instance(cls) -> "LocalFileRAGManager":
@@ -108,23 +113,79 @@ class LocalFileRAGManager:
             return cls._instance
 
     def _get_user_paths(self, user_id: str) -> Tuple[str, str]:
-        safe_uid = re.sub(r"[^a-zA-Z0-9_-]", "_", user_id)
+        safe_uid = _RE_SAFE_UID.sub("_", user_id)
         u_upload = os.path.join(UPLOAD_DIR, safe_uid)
         u_vector = os.path.join(VECTOR_DIR, safe_uid)
         os.makedirs(u_upload, exist_ok=True)
         os.makedirs(u_vector, exist_ok=True)
         return u_upload, u_vector
 
+    @staticmethod
+    def _safe_upload_path(u_upload: str, filename: str) -> Tuple[str, str]:
+        """淨化檔名並驗證最終路徑絕不逸出使用者上傳目錄（防止 Path Traversal）"""
+        safe_name = _RE_SAFE_FILENAME.sub("__", filename or "").lstrip("._")
+        safe_name = safe_name.replace("..", "__")
+        if not safe_name:
+            safe_name = f"file_{hashlib.md5((filename or '').encode('utf-8')).hexdigest()[:8]}"
+        base_real = os.path.realpath(u_upload)
+        target_path = os.path.realpath(os.path.join(base_real, safe_name))
+        if not (target_path == base_real or target_path.startswith(base_real + os.sep)):
+            raise ValueError(f"非法的檔案路徑: {filename}")
+        return safe_name, target_path
+
     def _get_collection(self, u_vector: str) -> chromadb.Collection:
-        """取得或建立原生 ChromaDB Collection（相容舊版 LangChain 建立的 'langchain' Collection）"""
-        client = chromadb.PersistentClient(path=u_vector)
-        existing_cols = [c.name for c in client.list_collections()]
-        if "langchain" in existing_cols:
-            return client.get_collection(name="langchain")
-        return client.get_or_create_collection(
-            name="local_files",
-            metadata={"hnsw:space": "cosine"},
-        )
+        """取得或建立快取的原生 ChromaDB Collection（相容舊版 LangChain 的 'langchain' Collection）"""
+        with self._cache_lock:
+            cached = self._collections.get(u_vector)
+            if cached is not None:
+                return cached
+
+            client = self._clients.get(u_vector)
+            if client is None:
+                client = chromadb.PersistentClient(path=u_vector)
+                self._clients[u_vector] = client
+
+            existing_cols = [c.name for c in client.list_collections()]
+            if "langchain" in existing_cols:
+                col = client.get_collection(name="langchain")
+            else:
+                col = client.get_or_create_collection(
+                    name="local_files",
+                    metadata={"hnsw:space": "cosine"},
+                )
+            self._collections[u_vector] = col
+            return col
+
+    def _invalidate_user_cache(self, user_id: str) -> None:
+        """當使用者新增或刪除檔案時清除對應的語料與 BM25 快取"""
+        with self._cache_lock:
+            self._corpus_cache.pop(user_id, None)
+            stale_keys = [k for k in self._bm25_cache if k[0] == user_id]
+            for k in stale_keys:
+                self._bm25_cache.pop(k, None)
+
+    def _load_user_corpus(
+        self, user_id: str, collection: chromadb.Collection
+    ) -> List[Tuple[str, str, Dict[str, Any], List[str]]]:
+        """取得（或建立並快取）使用者的文件與預先斷詞結果，避免每輪對話重跑 Jieba"""
+        with self._cache_lock:
+            cached = self._corpus_cache.get(user_id)
+            if cached is not None:
+                return cached
+
+        db_data = collection.get(include=["documents", "metadatas"])
+        raw_ids = db_data.get("ids") or []
+        raw_docs = db_data.get("documents") or []
+        raw_metas = db_data.get("metadatas") or []
+
+        corpus: List[Tuple[str, str, Dict[str, Any], List[str]]] = []
+        for cid, text, meta in zip(raw_ids, raw_docs, raw_metas):
+            doc_text = text or ""
+            corpus.append((cid, doc_text, meta or {}, _hybrid_code_and_text_tokenizer(doc_text)))
+
+        with self._cache_lock:
+            self._corpus_cache[user_id] = corpus
+        return corpus
 
     # ==================== 檔案解析與行號/頁碼切塊 ====================
 
@@ -202,8 +263,10 @@ class LocalFileRAGManager:
     def ingest_file(self, user_id: str, filename: str, file_bytes: bytes) -> Dict[str, Any]:
         """儲存上傳的檔案並建立原生端側向量索引"""
         u_upload, u_vector = self._get_user_paths(user_id)
-        safe_name = re.sub(r'[\\/:*?"<>|]+', "__", filename).lstrip("_")
-        file_path = os.path.join(u_upload, safe_name)
+        try:
+            safe_name, file_path = self._safe_upload_path(u_upload, filename)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
 
         with open(file_path, "wb") as f:
             f.write(file_bytes)
@@ -252,6 +315,7 @@ class LocalFileRAGManager:
             metadatas=metadatas,
             ids=ids,
         )
+        self._invalidate_user_cache(user_id)
         logger.info(f"[LocalRAG] 已為使用者 {user_id} 索引 {filename} (共 {len(chunks)} 個 Chunks)")
 
         return {
@@ -263,6 +327,16 @@ class LocalFileRAGManager:
 
     def list_files(self, user_id: str) -> List[Dict[str, Any]]:
         """列出使用者目前已索引的檔案清單"""
+        with self._cache_lock:
+            cached = self._corpus_cache.get(user_id)
+        if cached is not None:
+            file_stats: Dict[str, int] = {}
+            for _, _, meta, _ in cached:
+                src = meta.get("source")
+                if src:
+                    file_stats[src] = file_stats.get(src, 0) + 1
+            return [{"name": k, "chunks": v} for k, v in file_stats.items()]
+
         _, u_vector = self._get_user_paths(user_id)
         sqlite_path = os.path.join(u_vector, "chroma.sqlite3")
         if not os.path.exists(sqlite_path):
@@ -271,7 +345,7 @@ class LocalFileRAGManager:
         try:
             collection = self._get_collection(u_vector)
             metadatas = collection.get(include=["metadatas"]).get("metadatas") or []
-            file_stats: Dict[str, int] = {}
+            file_stats = {}
             for meta in metadatas:
                 if meta and "source" in meta:
                     src = meta["source"]
@@ -284,16 +358,19 @@ class LocalFileRAGManager:
     def delete_file(self, user_id: str, filename: str) -> bool:
         """從向量庫與硬碟刪除指定檔案"""
         u_upload, u_vector = self._get_user_paths(user_id)
-        safe_name = re.sub(r'[\\/:*?"<>|]+', "__", filename).lstrip("_")
-        file_path = os.path.join(u_upload, safe_name)
-        if os.path.exists(file_path):
-            os.remove(file_path)
+        try:
+            _, file_path = self._safe_upload_path(u_upload, filename)
+            if os.path.exists(file_path):
+                os.remove(file_path)
+        except ValueError:
+            pass
 
         try:
             collection = self._get_collection(u_vector)
             existing = collection.get(where={"source": filename}, include=[])
             if existing and existing.get("ids"):
                 collection.delete(ids=existing["ids"])
+            self._invalidate_user_cache(user_id)
             return True
         except Exception as e:
             logger.error(f"[LocalRAG] 刪除檔案失敗 ({filename}): {e}")
@@ -312,32 +389,54 @@ class LocalFileRAGManager:
         執行原生 Hybrid Search (BM25 權重 0.45 + BGE 稠密向量權重 0.55)
         同時精準命中 C++ 函數名/LaTeX 變數 (BM25) 與語意概念 (Vector)
         """
+        if not query or not query.strip():
+            return "", []
+        if active_files is not None and len(active_files) == 0:
+            return "", []
+
         _, u_vector = self._get_user_paths(user_id)
         sqlite_path = os.path.join(u_vector, "chroma.sqlite3")
-        if not os.path.exists(sqlite_path) or not query or not query.strip():
+        if not os.path.exists(sqlite_path):
             return "", []
 
         try:
             collection = self._get_collection(u_vector)
-            db_data = collection.get(include=["documents", "metadatas"])
-            raw_ids = db_data.get("ids") or []
-            raw_docs = db_data.get("documents") or []
-            raw_metas = db_data.get("metadatas") or []
+            active_set: Optional[FrozenSet[str]] = (
+                frozenset(active_files) if active_files is not None else None
+            )
+            cache_key = (user_id, active_set)
 
-            if not raw_docs:
-                return "", []
+            with self._cache_lock:
+                bm25_entry = self._bm25_cache.get(cache_key)
 
-            # 篩選啟用中的檔案切片
-            filtered_items: List[Tuple[str, str, Dict[str, Any]]] = []
-            id_to_item: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+            if bm25_entry is None:
+                corpus = self._load_user_corpus(user_id, collection)
+                if not corpus:
+                    return "", []
 
-            for cid, text, meta in zip(raw_ids, raw_docs, raw_metas):
-                meta = meta or {}
-                if active_files and meta.get("source") not in active_files:
-                    continue
-                filtered_items.append((cid, text, meta))
-                id_to_item[cid] = (text, meta)
+                filtered_items: List[Tuple[str, str, Dict[str, Any]]] = []
+                id_to_item: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+                tokenized_corpus: List[List[str]] = []
 
+                for cid, text, meta, tokens in corpus:
+                    if active_set is not None and meta.get("source") not in active_set:
+                        continue
+                    filtered_items.append((cid, text, meta))
+                    id_to_item[cid] = (text, meta)
+                    tokenized_corpus.append(tokens)
+
+                if not filtered_items:
+                    return "", []
+
+                bm25 = BM25Okapi(tokenized_corpus) if any(tokenized_corpus) else None
+                bm25_entry = (filtered_items, id_to_item, bm25)
+                with self._cache_lock:
+                    # 防止單一使用者切換大量不同勾選組合造成快取膨脹
+                    if len(self._bm25_cache) >= 32:
+                        self._bm25_cache.clear()
+                    self._bm25_cache[cache_key] = bm25_entry
+
+            filtered_items, id_to_item, bm25 = bm25_entry
             if not filtered_items:
                 return "", []
 
@@ -366,10 +465,8 @@ class LocalFileRAGManager:
                 if cid in id_to_item:
                     rrf_scores[cid] = rrf_scores.get(cid, 0.0) + vector_weight / (rrf_k + rank + 1)
 
-            # 2. BM25Okapi 關鍵字檢索（精準命中 C++ 變數/函數與專有名詞）
-            tokenized_corpus = [_hybrid_code_and_text_tokenizer(item[1]) for item in filtered_items]
-            if any(tokenized_corpus):
-                bm25 = BM25Okapi(tokenized_corpus)
+            # 2. BM25Okapi 關鍵字檢索（複用快取索引，無需每輪重跑 Jieba 斷詞）
+            if bm25 is not None:
                 query_tokens = _hybrid_code_and_text_tokenizer(query)
                 bm25_scores = bm25.get_scores(query_tokens)
 
