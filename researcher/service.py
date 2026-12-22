@@ -8,7 +8,7 @@ import threading
 import sqlite3
 import html
 from datetime import datetime
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 parent_dir = os.path.dirname(current_dir)
@@ -146,6 +146,7 @@ def run_research(
     smart_llm: Optional[str] = None,
     small_llm: Optional[str] = None,
     max_concurrency: Optional[int] = None,
+    active_files: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """執行研究並返回結果"""
     try:
@@ -160,16 +161,18 @@ def run_research(
         small_llm = _sanitize_model_id(small_llm or settings.get("smallLLM"), default_small)
 
         max_concurrency = max_concurrency or MAX_RAG_CONCURRENCY
+        selected_local_files = [f for f in (active_files or []) if isinstance(f, str) and f.strip()]
 
         logger.info(
             f"[Research] 使用設定: Smart LLM={smart_llm}, Small LLM={small_llm}, "
-            f"Concurrency={max_concurrency}, TavilyKey={'已設定' if tavily_api_key else '未設定'}"
+            f"Concurrency={max_concurrency}, TavilyKey={'已設定' if tavily_api_key else '未設定'}, "
+            f"LocalFiles={len(selected_local_files)}"
         )
 
         if not tavily_api_key:
-            logger.warning("[Research] ⚠️ 未設定 Tavily API Key，將嘗試僅使用本地向量資料庫")
+            logger.warning("[Research] ⚠️ 未設定 Tavily API Key，將嘗試僅使用本地向量資料庫或本地上傳檔案")
 
-        from researcher.rag_pipeline import RAGPipeline
+        from researcher.rag_pipeline import RAGPipeline, LocalFileRAGRetriever, CompositeRetriever
         from researcher import parsers
         from researcher.research import (
             generate_content_concurrently,
@@ -185,6 +188,18 @@ def run_research(
 
         shared_llm = get_content_llm(smart_llm)
 
+        # 若使用者在共用檔案面板勾選了本地檔案，建立本地知識庫檢索器
+        local_retriever = None
+        if selected_local_files:
+            candidate = LocalFileRAGRetriever(
+                user_id=user_id,
+                active_files=selected_local_files,
+                top_k=5,
+            )
+            if candidate.invoke(topic):
+                local_retriever = candidate
+                logger.info(f"[Research] 📚 已掛載共用本地知識庫 ({len(selected_local_files)} 個檔案)")
+
         pipeline = RAGPipeline(
             query=topic,
             llm_instance=shared_llm,
@@ -193,44 +208,53 @@ def run_research(
             tavily_api_key=tavily_api_key,
         )
 
-        retriever = pipeline.execute()
+        web_retriever = pipeline.execute()
 
-        # 如果本地資料庫無法使用 (retriever is None)
-        if retriever is None:
-            if not tavily_api_key:
-                msg = "無法建立研究報告：未設定 Tavily API Key 且無可用的本地資料庫。"
+        # 如果本地主題資料庫無法使用 (web_retriever is None)
+        if web_retriever is None:
+            if tavily_api_key:
+                logger.info("[Research] 本地主題資料庫不存在，嘗試聯網搜尋建立...")
+                update_progress(job_id, phase="聯網檢索", message="本地資料庫不存在，正在透過 Tavily 聯網搜尋建立...")
+
+                pipeline = RAGPipeline(
+                    query=topic,
+                    llm_instance=shared_llm,
+                    max_results=max_results,
+                    use_existing_db=False,
+                    tavily_api_key=tavily_api_key,
+                )
+
+                web_retriever = pipeline.execute()
+
+                if web_retriever is None and local_retriever is None:
+                    update_progress(
+                        job_id,
+                        status="failed",
+                        phase="錯誤",
+                        message="無法建立向量資料庫 (搜尋失敗或 API Key 無效)",
+                        error="RAG Init Failed",
+                    )
+                    return {"success": False, "error": "無法建立向量資料庫"}
+            elif local_retriever is None:
+                msg = "無法建立研究報告：未設定 Tavily API Key，且無可用的本地主題資料庫或已勾選的本地檔案。"
                 logger.error(f"[Research] ❌ {msg}")
                 update_progress(
                     job_id,
                     status="failed",
                     phase="錯誤",
                     message=msg,
-                    error="尚未設定 Tavily API Key 且無可用的本地向量資料庫",
+                    error="尚未設定 Tavily API Key 且無可用的本地資料來源",
                 )
                 return {"success": False, "error": msg}
 
-            logger.info("[Research] 本地資料庫不存在，嘗試聯網搜尋建立...")
-            update_progress(job_id, phase="聯網檢索", message="本地資料庫不存在，正在透過 Tavily 聯網搜尋建立...")
-
-            pipeline = RAGPipeline(
-                query=topic,
-                llm_instance=shared_llm,
-                max_results=max_results,
-                use_existing_db=False,
-                tavily_api_key=tavily_api_key,
-            )
-
-            retriever = pipeline.execute()
-
-            if retriever is None:
-                update_progress(
-                    job_id,
-                    status="failed",
-                    phase="錯誤",
-                    message="無法建立向量資料庫 (搜尋失敗或 API Key 無效)",
-                    error="RAG Init Failed",
-                )
-                return {"success": False, "error": "無法建立向量資料庫"}
+        if local_retriever is not None and web_retriever is not None:
+            retriever = CompositeRetriever([local_retriever, web_retriever], max_docs=8)
+            logger.info("[Research] 🔗 已啟用「本地上傳檔案 + 網路研究資料庫」混合檢索")
+        elif local_retriever is not None:
+            retriever = local_retriever
+            logger.info("[Research] 📄 以純本地上傳檔案模式執行研究")
+        else:
+            retriever = web_retriever
 
         # ========== 2. 生成大綱 ==========
         update_progress(job_id, phase="生成大綱", message="正在規劃報告章節結構...")

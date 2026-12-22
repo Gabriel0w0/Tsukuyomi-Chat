@@ -134,6 +134,81 @@ class _NativeHybridRetriever:
         return self.invoke(query)
 
 
+class LocalFileRAGRetriever:
+    """橋接 LocalFileRAGManager，讓研究模式也能檢索聊天室共用上傳的本地知識庫檔案"""
+
+    def __init__(
+        self,
+        user_id: str,
+        active_files: List[str],
+        top_k: int = 5,
+    ):
+        self.user_id = user_id
+        self.active_files = list(active_files)
+        self.top_k = top_k
+
+    def invoke(self, query: str) -> List[_NativeDoc]:
+        if not self.active_files or not query or not query.strip():
+            return []
+        try:
+            from local_file_rag import LocalFileRAGManager
+
+            rag_mgr = LocalFileRAGManager.get_instance()
+            context_str, sources = rag_mgr.retrieve_hybrid(
+                user_id=self.user_id,
+                query=query,
+                top_k=self.top_k,
+                active_files=self.active_files,
+            )
+            if not context_str or not context_str.strip():
+                return []
+            # retrieve_hybrid 以雙換行分隔各切片，拆成 _NativeDoc 供研究管道統一使用
+            chunks = [c.strip() for c in context_str.split("\n\n") if c.strip()]
+            return [
+                _NativeDoc(page_content=chunk, metadata={"source": "local_rag", "sources": sources})
+                for chunk in chunks
+            ]
+        except Exception as e:
+            logger.error(f"[LocalFileRAGRetriever] 本地知識庫檢索失敗: {e}")
+            return []
+
+    def get_relevant_documents(self, query: str) -> List[_NativeDoc]:
+        return self.invoke(query)
+
+
+class CompositeRetriever:
+    """合併多個檢索器（例如本地知識庫 + Tavily 向量庫），依順序去重並限制總片段數"""
+
+    def __init__(self, retrievers: List[Any], max_docs: int = 8):
+        self.retrievers = [r for r in retrievers if r is not None]
+        self.max_docs = max_docs
+
+    def invoke(self, query: str) -> List[_NativeDoc]:
+        merged: List[_NativeDoc] = []
+        seen: set = set()
+        for ret in self.retrievers:
+            try:
+                docs = ret.invoke(query) or []
+            except Exception as e:
+                logger.warning(f"[CompositeRetriever] 子檢索器呼叫失敗: {e}")
+                continue
+            for doc in docs:
+                text = getattr(doc, "page_content", str(doc)).strip()
+                if not text:
+                    continue
+                sig = text[:120]
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                merged.append(doc if isinstance(doc, _NativeDoc) else _NativeDoc(page_content=text))
+                if len(merged) >= self.max_docs:
+                    return merged
+        return merged
+
+    def get_relevant_documents(self, query: str) -> List[_NativeDoc]:
+        return self.invoke(query)
+
+
 class RAGPipeline:
     """
     純原生 RAG (Retrieval-Augmented Generation) 管道
