@@ -1888,12 +1888,6 @@ function updateChatModelBadge(modelName, syncVision = true) {
             renderMarkdownToElement(textNode, finalAnswer);
           } else {
             textNode.textContent = finalAnswer;
-            textNode.title = '點擊編輯並重新生成';
-            textNode.addEventListener('click', () => {
-              const sel = window.getSelection?.()?.toString();
-              if (sel && sel.length > 0) return;
-              this.startEditMessage(idx, div);
-            });
           }
           div.appendChild(textNode);
         }
