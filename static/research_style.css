@@ -5243,7 +5243,7 @@ body.light-theme .topnav .temp-chat-btn.active {
   flex-direction: column;
   align-items: center;
   gap: 12px;
-  max-width: 480px;
+  max-width: 640px;
   animation: fadeIn 0.2s ease;
 }
 
@@ -5267,4 +5267,5 @@ body.light-theme .topnav .temp-chat-btn.active {
   font-size: 0.94rem;
   line-height: 1.65;
   color: var(--text-secondary);
+  text-wrap: balance;
 }
