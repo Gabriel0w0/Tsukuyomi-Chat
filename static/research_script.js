@@ -1663,11 +1663,50 @@ function updateChatModelBadge(modelName, syncVision = true) {
       const isUser = msg.role === 'user';
       const canEditUser = isUser && typeof msgIndex === 'number' && msgDiv !== null;
       const canBranch = typeof msgIndex === 'number';
+      const hasVersions =
+        msg.role === 'bot' &&
+        Array.isArray(msg.versions) &&
+        msg.versions.length > 1 &&
+        typeof msgIndex === 'number';
       const hasStats = msg.role === 'bot' && Boolean(msg.stats);
-      if (!finalAnswer && !isLastBotMsg && !hasStats && !canEditUser && !canBranch) return null;
+      if (!finalAnswer && !isLastBotMsg && !hasStats && !canEditUser && !canBranch && !hasVersions) return null;
 
       const actionsBar = document.createElement('div');
       actionsBar.className = 'chat-message-actions';
+
+      if (hasVersions) {
+        const totalVer = msg.versions.length;
+        const activeIdx =
+          typeof msg.activeVersionIndex === 'number'
+            ? Math.min(totalVer - 1, Math.max(0, msg.activeVersionIndex))
+            : totalVer - 1;
+
+        const switcher = document.createElement('div');
+        switcher.className = 'msg-version-switcher';
+
+        const prevBtn = document.createElement('button');
+        prevBtn.type = 'button';
+        prevBtn.className = 'msg-version-btn';
+        prevBtn.title = '上一個回覆版本';
+        prevBtn.disabled = activeIdx <= 0;
+        prevBtn.innerHTML = '<i class="fa-solid fa-chevron-left"></i>';
+        prevBtn.addEventListener('click', () => this.switchBotVersion(msgIndex, -1));
+
+        const label = document.createElement('span');
+        label.className = 'msg-version-label';
+        label.textContent = `${activeIdx + 1} / ${totalVer}`;
+
+        const nextBtn = document.createElement('button');
+        nextBtn.type = 'button';
+        nextBtn.className = 'msg-version-btn';
+        nextBtn.title = '下一個回覆版本';
+        nextBtn.disabled = activeIdx >= totalVer - 1;
+        nextBtn.innerHTML = '<i class="fa-solid fa-chevron-right"></i>';
+        nextBtn.addEventListener('click', () => this.switchBotVersion(msgIndex, 1));
+
+        switcher.append(prevBtn, label, nextBtn);
+        actionsBar.appendChild(switcher);
+      }
 
       if (canEditUser) {
         const editBtn = document.createElement('button');
@@ -1740,6 +1779,40 @@ function updateChatModelBadge(modelName, syncVision = true) {
       }
 
       return actionsBar;
+    }
+
+    switchBotVersion(msgIndex, delta) {
+      if (AppState.isBusy()) {
+        showToast(`${AppState.getBusyReason()}，請稍候再切換版本喔～`, 'warning');
+        return;
+      }
+      if (!this.currentRoom || !this.data[this.currentRoom]) return;
+      const roomObj = this.data[this.currentRoom];
+      const msg = roomObj.messages?.[msgIndex];
+      if (!msg || msg.role !== 'bot' || !Array.isArray(msg.versions) || msg.versions.length <= 1) return;
+
+      const curIdx =
+        typeof msg.activeVersionIndex === 'number'
+          ? msg.activeVersionIndex
+          : msg.versions.length - 1;
+      const nextIdx = Math.min(msg.versions.length - 1, Math.max(0, curIdx + delta));
+      if (nextIdx === curIdx) return;
+
+      const chosen = msg.versions[nextIdx];
+      msg.activeVersionIndex = nextIdx;
+      msg.text = chosen.text || '';
+      msg.thinking = chosen.thinking || '';
+      msg.sources = chosen.sources || [];
+      msg.stats = chosen.stats || null;
+      // 切換舊版本後標記需同步後端短期記憶，確保後續對話接續所選版本
+      roomObj.needsHistorySync = true;
+      this.saveData();
+
+      const prevScrollTop = this.chatMessages ? this.chatMessages.scrollTop : 0;
+      this.renderMessages();
+      if (this.chatMessages) {
+        this.chatMessages.scrollTop = prevScrollTop;
+      }
     }
 
     _generateBranchRoomTitle(sourceTitle) {
@@ -2081,6 +2154,16 @@ function updateChatModelBadge(modelName, syncVision = true) {
         return;
       }
 
+      // 保留舊回覆版本供重新生成後切換查看
+      const prevVersions = Array.isArray(lastMsg.versions) && lastMsg.versions.length > 0
+        ? lastMsg.versions.map(v => ({ ...v }))
+        : [{
+            text: lastMsg.text || '',
+            thinking: lastMsg.thinking || '',
+            sources: Array.isArray(lastMsg.sources) ? [...lastMsg.sources] : [],
+            stats: lastMsg.stats || null
+          }];
+
       // 確認可重送後再移除上一則 Bot 回覆並重新渲染
       messages.pop();
       let historyOverride = null;
@@ -2098,7 +2181,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
         this.currentRoom,
         attachedImages,
         true,
-        historyOverride
+        historyOverride,
+        prevVersions
       );
     }
 
@@ -2156,8 +2240,30 @@ function updateChatModelBadge(modelName, syncVision = true) {
       document.querySelectorAll('.nav-center a').forEach(link => link.classList.remove('nav-busy'));
     }
 
-    async fetchBotResponse(message, targetRoom, images = [], isRegenerate = false, historyOverride = null) {
+    async fetchBotResponse(
+      message,
+      targetRoom,
+      images = [],
+      isRegenerate = false,
+      historyOverride = null,
+      existingVersions = null
+    ) {
       this.showTyping();
+
+      const buildVersionedBotMsg = (versionObj) => {
+        const msg = {
+          role: 'bot',
+          text: versionObj.text,
+          thinking: versionObj.thinking || '',
+          sources: versionObj.sources || [],
+          stats: versionObj.stats || null
+        };
+        if (Array.isArray(existingVersions) && existingVersions.length > 0) {
+          msg.versions = [...existingVersions, { ...versionObj }];
+          msg.activeVersionIndex = msg.versions.length - 1;
+        }
+        return msg;
+      };
 
       const bubble = document.createElement('div');
       bubble.className = 'chat-message bot';
@@ -2246,13 +2352,12 @@ function updateChatModelBadge(modelName, syncVision = true) {
           if (!this.data[targetRoom]) {
             this.data[targetRoom] = { messages: [], pinned: false };
           }
-          const botMsg = {
-            role: 'bot',
+          const botMsg = buildVersionedBotMsg({
             text: cleanReply,
             thinking: cleanThinking,
             sources: resolvedSources,
             stats: event.stats || null
-          };
+          });
           this.data[targetRoom].messages.push(botMsg);
           this.saveData();
 
@@ -2383,12 +2488,14 @@ function updateChatModelBadge(modelName, syncVision = true) {
           if (!this.data[targetRoom]) {
             this.data[targetRoom] = { messages: [], pinned: false };
           }
-          this.data[targetRoom].messages.push({
-            role: 'bot',
-            text: partialAnswer,
-            thinking: state.thinking || '',
-            sources: finalSources
-          });
+          this.data[targetRoom].messages.push(
+            buildVersionedBotMsg({
+              text: partialAnswer,
+              thinking: state.thinking || '',
+              sources: finalSources,
+              stats: null
+            })
+          );
           this.saveData();
 
           if (this.currentRoom === targetRoom) {
@@ -2400,10 +2507,28 @@ function updateChatModelBadge(modelName, syncVision = true) {
         } else {
           console.error("串流 API 發生錯誤：", err);
           bubble.remove();
-          this.data[targetRoom]?.messages.push({
-            role: 'bot',
-            text: err.message || '出錯了喔！'
-          });
+          if (Array.isArray(existingVersions) && existingVersions.length > 0) {
+            // 重新生成失敗時還原舊版本，避免遺失先前的回覆
+            const lastVer = existingVersions[existingVersions.length - 1];
+            const restoredMsg = {
+              role: 'bot',
+              text: lastVer.text || '',
+              thinking: lastVer.thinking || '',
+              sources: lastVer.sources || [],
+              stats: lastVer.stats || null
+            };
+            if (existingVersions.length > 1) {
+              restoredMsg.versions = existingVersions;
+              restoredMsg.activeVersionIndex = existingVersions.length - 1;
+            }
+            this.data[targetRoom]?.messages.push(restoredMsg);
+            showToast(err.message || '重新生成失敗，已保留舊回覆', 'error', 3000);
+          } else {
+            this.data[targetRoom]?.messages.push({
+              role: 'bot',
+              text: err.message || '出錯了喔！'
+            });
+          }
           this.saveData();
           if (this.currentRoom === targetRoom) {
             this.renderMessages();

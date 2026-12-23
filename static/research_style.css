@@ -5130,3 +5130,50 @@ body.light-theme .model-vision-pill.is-thinking {
 .thinking-level-wrapper.hidden {
   display: none;
 }
+
+/* 回覆版本切換 (< 1 / 2 >) */
+.msg-version-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  margin-right: 4px;
+  border-radius: 7px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+}
+
+.msg-version-btn {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.msg-version-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.msg-version-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.msg-version-label {
+  min-width: 30px;
+  text-align: center;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
