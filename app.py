@@ -1820,7 +1820,10 @@ async def get_settings(request: Request):
         check_model_supports_vision,
         target_small,
     )
-    settings_dict["thinkingSupported"] = check_model_supports_thinking(target_small)
+    settings_dict["thinkingSupported"] = await _to_thread(
+        check_model_supports_thinking,
+        target_small,
+    )
     return JSONResponse(settings_dict)
 
 
@@ -1914,7 +1917,10 @@ async def save_settings(request: Request, settings_data: SettingsUpdateRequest):
         check_model_supports_vision,
         resolved_model_id,
     )
-    thinking_supported = check_model_supports_thinking(resolved_model_id)
+    thinking_supported = await _to_thread(
+        check_model_supports_thinking,
+        resolved_model_id,
+    )
     return JSONResponse({
         "success": True,
         "message": "設定已儲存",

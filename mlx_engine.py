@@ -215,13 +215,84 @@ _THINKING_MODEL_PAT = re.compile(
     r"(gemma[-_]?4|qwen[-_]?3|deepseek[-_]?r1|\bqwq\b|thinking|reasoning)",
     re.IGNORECASE,
 )
+_THINKING_TEMPLATE_PAT = re.compile(
+    r"(enable_thinking|<think>|</think>|<\|thought\|>|channel>thought|start_thought|end_thought)",
+    re.IGNORECASE,
+)
+_THINKING_CONFIG_CACHE: Dict[str, Optional[bool]] = {}
+
+
+def _read_local_hub_text(model_id: str, filename: str) -> Optional[str]:
+    """僅從本地路徑或 HuggingFace 本機快取讀取檔案內容（不聯網）"""
+    try:
+        local_file = Path(model_id) / filename
+        if not local_file.is_file():
+            from huggingface_hub import hf_hub_download
+
+            cached = hf_hub_download(
+                repo_id=model_id,
+                filename=filename,
+                local_files_only=True,
+            )
+            local_file = Path(cached)
+        return local_file.read_text(encoding="utf-8")
+    except Exception:
+        return None
+
+
+def _detect_thinking_config(model_id: str) -> Optional[bool]:
+    """
+    優先檢查本機快取的 chat_template.jinja 或 tokenizer_config.json 的 chat_template：
+    - 找到非空 template 時，回傳是否含 enable_thinking / <think> / thought 等思考標記
+    - 尚未下載或找不到 template 時，回傳 None 交由命名規則回退
+    """
+    if model_id in _THINKING_CONFIG_CACHE:
+        return _THINKING_CONFIG_CACHE[model_id]
+
+    templates: List[str] = []
+
+    jinja_text = _read_local_hub_text(model_id, "chat_template.jinja")
+    if jinja_text and jinja_text.strip():
+        templates.append(jinja_text)
+
+    tok_cfg_raw = _read_local_hub_text(model_id, "tokenizer_config.json")
+    if tok_cfg_raw:
+        try:
+            tok_cfg = json.loads(tok_cfg_raw)
+            if isinstance(tok_cfg, dict):
+                ct = tok_cfg.get("chat_template")
+                if isinstance(ct, str) and ct.strip():
+                    templates.append(ct)
+                elif isinstance(ct, list):
+                    for item in ct:
+                        if isinstance(item, dict) and isinstance(item.get("template"), str):
+                            templates.append(item["template"])
+        except Exception:
+            pass
+
+    if not templates:
+        return None
+
+    combined = "\n".join(templates)
+    result = bool(_THINKING_TEMPLATE_PAT.search(combined))
+    _THINKING_CONFIG_CACHE[model_id] = result
+    return result
 
 
 def check_model_supports_thinking(model_id: Optional[str]) -> bool:
-    """判定指定模型是否支援 Thinking / CoT 切換模式"""
+    """判定指定模型是否支援 Thinking / CoT 切換模式（優先讀取本機 tokenizer_config.json，缺檔回退命名規則）"""
     if not model_id:
         return False
-    return bool(_THINKING_MODEL_PAT.search(str(model_id)))
+
+    clean_id = str(model_id).strip()
+    resolved = resolve_model_id_for_backend(clean_id)
+
+    for candidate in dict.fromkeys((resolved, clean_id)):
+        cfg_result = _detect_thinking_config(candidate)
+        if cfg_result is not None:
+            return cfg_result
+
+    return bool(_THINKING_MODEL_PAT.search(f"{clean_id} {resolved}"))
 
 
 def decode_base64_images(
