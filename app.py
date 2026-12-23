@@ -1993,21 +1993,10 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "recommended_role": "chat",
             },
             {
-                "repo_id": "mlx-community/gemma-3-4b-it-4bit",
-                "name": "Gemma 3 4B (4-bit)",
-                "est_size": "~2.7 GB",
-                "description": "低記憶體佔用的多模態版本，適合 16GB 以下裝置。",
-                "badges": [
-                    {"label": "Vision", "variant": "vision"},
-                    {"label": "Fast", "variant": "fast"},
-                ],
-                "recommended_role": "chat",
-            },
-            {
                 "repo_id": "mlx-community/gemma-3-12b-it-4bit",
                 "name": "Gemma 3 12B (4-bit)",
                 "est_size": "~7.2 GB",
-                "description": "大參數量推理表現優異，適合深度研究報告撰寫。",
+                "description": "適合深度研究報告撰寫。",
                 "badges": [
                     {"label": "Vision", "variant": "vision"},
                     {"label": "Best", "variant": "best"},
