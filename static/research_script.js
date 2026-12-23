@@ -1662,8 +1662,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
     buildMessageActionsBar(msg, finalAnswer, isLastBotMsg, msgIndex = null, msgDiv = null) {
       const isUser = msg.role === 'user';
       const canEditUser = isUser && typeof msgIndex === 'number' && msgDiv !== null;
+      const canBranch = typeof msgIndex === 'number';
       const hasStats = msg.role === 'bot' && Boolean(msg.stats);
-      if (!finalAnswer && !isLastBotMsg && !hasStats && !canEditUser) return null;
+      if (!finalAnswer && !isLastBotMsg && !hasStats && !canEditUser && !canBranch) return null;
 
       const actionsBar = document.createElement('div');
       actionsBar.className = 'chat-message-actions';
@@ -1712,6 +1713,16 @@ function updateChatModelBadge(modelName, syncVision = true) {
         actionsBar.appendChild(regenBtn);
       }
 
+      if (canBranch) {
+        const branchBtn = document.createElement('button');
+        branchBtn.type = 'button';
+        branchBtn.className = 'msg-action-btn msg-branch-btn';
+        branchBtn.title = '從此處建立對話分支';
+        branchBtn.innerHTML = '<i class="fa-solid fa-code-branch"></i>';
+        branchBtn.addEventListener('click', () => this.branchFromMessage(msgIndex));
+        actionsBar.appendChild(branchBtn);
+      }
+
       if (hasStats) {
         const statsBtn = document.createElement('button');
         statsBtn.type = 'button';
@@ -1729,6 +1740,40 @@ function updateChatModelBadge(modelName, syncVision = true) {
       }
 
       return actionsBar;
+    }
+
+    _generateBranchRoomTitle(sourceTitle) {
+      const base = String(sourceTitle || '聊天室').replace(/\s*\(分支(?:\s*\d+)?\)\s*$/, '').trim() || '聊天室';
+      let candidate = `${base} (分支)`;
+      let idx = 2;
+      while (this.data[candidate]) {
+        candidate = `${base} (分支 ${idx})`;
+        idx++;
+      }
+      return candidate;
+    }
+
+    branchFromMessage(msgIndex) {
+      if (AppState.isBusy()) {
+        showToast(`${AppState.getBusyReason()}，請稍候再建立分支喔～`, 'warning');
+        return;
+      }
+      if (!this.currentRoom || !this.data[this.currentRoom]) return;
+      const messages = this.data[this.currentRoom].messages;
+      if (!Array.isArray(messages) || msgIndex < 0 || msgIndex >= messages.length) return;
+
+      const branchedMessages = JSON.parse(JSON.stringify(messages.slice(0, msgIndex + 1)));
+      const newRoomTitle = this._generateBranchRoomTitle(this.currentRoom);
+
+      this.data[newRoomTitle] = {
+        messages: branchedMessages,
+        pinned: false,
+        needsHistorySync: true
+      };
+      this.saveData();
+      this.renderSidebar();
+      this.selectRoom(newRoomTitle);
+      showToast(`已從第 ${msgIndex + 1} 則訊息建立分支「${newRoomTitle}」`, 'success', 2600);
     }
 
     _buildPriorHistoryPairs(messagesSlice) {
@@ -1983,7 +2028,14 @@ function updateChatModelBadge(modelName, syncVision = true) {
       if (!this.data[this.currentRoom]) {
         this.data[this.currentRoom] = { messages: [], pinned: false };
       }
-      this.data[this.currentRoom].messages.push({
+      const roomObj = this.data[this.currentRoom];
+      let historyOverride = null;
+      if (roomObj.needsHistorySync) {
+        historyOverride = this._buildPriorHistoryPairs(roomObj.messages || []);
+        delete roomObj.needsHistorySync;
+      }
+
+      roomObj.messages.push({
         role: 'user',
         text: userMessage,
         images: attachedImages.length > 0 ? attachedImages : undefined
@@ -2002,7 +2054,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.fetchBotResponse(
         userMessage || '請幫我看看這張圖片的內容。',
         this.currentRoom,
-        attachedImages
+        attachedImages,
+        false,
+        historyOverride
       );
     }
 
@@ -2013,7 +2067,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
       }
       if (!this.currentRoom || !this.data[this.currentRoom]) return;
 
-      const messages = this.data[this.currentRoom].messages;
+      const roomObj = this.data[this.currentRoom];
+      const messages = roomObj.messages;
       if (!messages || messages.length < 2) return;
 
       const lastMsg = messages[messages.length - 1];
@@ -2028,6 +2083,11 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
       // 確認可重送後再移除上一則 Bot 回覆並重新渲染
       messages.pop();
+      let historyOverride = null;
+      if (roomObj.needsHistorySync) {
+        historyOverride = this._buildPriorHistoryPairs(messages.slice(0, -1));
+        delete roomObj.needsHistorySync;
+      }
       this.saveData();
       this.renderMessages();
 
@@ -2037,7 +2097,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
         prevUserMsg.text || '請幫我看看這張圖片的內容。',
         this.currentRoom,
         attachedImages,
-        true
+        true,
+        historyOverride
       );
     }
 
