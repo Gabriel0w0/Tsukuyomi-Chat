@@ -43,6 +43,11 @@ _INVALID_MEMORY_RE = re.compile(
     r"([？?]$|(?:是什麼|是幾號|幾月幾號|是多少|是誰|在哪裡|嗎|呢)[？?]?$|\|\s*類型\s*=)",
     re.IGNORECASE,
 )
+# 攔截輕量 1B 模型照抄 Prompt 佔位符或範例字樣寫入記憶
+_PLACEHOLDER_MEMORY_RE = re.compile(
+    r"^(?:繁體中文短句|中文短句|完整(?:的)?繁體中文短句|使用者(?:的)?個人事實|個人事實|事實內容|簡短描述|記憶內容|內容|<[^>]+>|\.\.\.|無)$",
+    re.IGNORECASE,
+)
 _RE_ENG_NUM = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*|\d+")
 _RE_CJK = re.compile(r"[\u4e00-\u9fff]+")
 _RE_SAFE_UID = re.compile(r"[^a-zA-Z0-9_-]")
@@ -52,7 +57,7 @@ def _is_valid_memory_content(text: str) -> bool:
     clean = (text or "").strip()
     if len(clean) < 4 or len(clean) > 120:
         return False
-    if _INVALID_MEMORY_RE.search(clean):
+    if _INVALID_MEMORY_RE.search(clean) or _PLACEHOLDER_MEMORY_RE.search(clean):
         return False
     return True
 
@@ -583,21 +588,27 @@ class MemorySystemManager:
             context_line = f"上一句助理提問：「{last_bot_message[:120]}」\n" if last_bot_message else ""
             extract_prompt = f"""請從以下使用者訊息中提取值得長期記住的「使用者個人事實」（名字、喜好、目標、專案、習慣、近期計畫等）。
 規則：
-1. 每條 content 必須是完整的繁體中文短句。
+1. 每條 content 必須是根據「使用者訊息」改寫的具體繁體中文事實（嚴禁輸出任何佔位符或無關範例）。
 2. type 只能是 "core"（長期背景/稱呼/目標）、"preference"（喜好/工具偏好）或 "episodic"（近期事件/進行中任務）。
 3. importance 為 1 到 10 的整數。
-4. 若只是打招呼或一般知識提問，candidates 請回傳空陣列 []。
+4. 若訊息只是打招呼、聊天撒嬌、誇獎或沒有具體個人事實，請務必直接回傳 {{"candidates": []}}。
 
-只輸出單一合法 JSON：
-{{"candidates": [{{"content": "繁體中文短句", "type": "preference", "importance": 7}}]}}
+輸出格式：只輸出單一合法 JSON 物件，鍵名為 "candidates"（陣列內每個物件包含 content、type、importance 三個欄位）。
 
 {context_line}使用者訊息：「{msg}」"""
             extracted = await json_llm_caller(extract_prompt)
             raw_cands = (extracted or {}).get("candidates") or []
+            seen_cands = set()
             for item in raw_cands:
+                if len(candidates) >= 3:
+                    break
                 if isinstance(item, dict):
                     c_text = str(item.get("content") or "").strip()
+                    norm_key = c_text.lower()
+                    if norm_key in seen_cands:
+                        continue
                     if _is_valid_memory_content(c_text):
+                        seen_cands.add(norm_key)
                         candidates.append(
                             {
                                 "content": c_text,
