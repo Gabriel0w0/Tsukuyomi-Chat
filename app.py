@@ -1961,7 +1961,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "repo_id": "mlx-community/gemma-4-e4b-it-4bit",
                 "name": "Gemma 4 E4B (4-bit)",
                 "est_size": "~4.8 GB",
-                "description": "兼顧速度、視覺理解與深度思考的主力推薦模型。",
+                "description": "兼顧速度、視覺理解與深度思考的推薦模型。",
                 "badges": [
                     {"label": "Thinking", "variant": "thinking"},
                     {"label": "Vision", "variant": "vision"},
@@ -1985,7 +1985,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "repo_id": "mlx-community/gemma-3-4b-it-8bit",
                 "name": "Gemma 3 4B (8-bit)",
                 "est_size": "~4.6 GB",
-                "description": "高精準度 8-bit 量化，日常對話與圖片辨識穩定流暢。",
+                "description": "快速回應日常問題，支援圖片辨識",
                 "badges": [
                     {"label": "Vision", "variant": "vision"},
                     {"label": "Recommended", "variant": "recommended"},
@@ -2018,7 +2018,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "repo_id": "mlx-community/gemma-3-1b-it-4bit",
                 "name": "Gemma 3 1B (4-bit)",
                 "est_size": "~0.8 GB",
-                "description": "極輕量純文字模型，專為長期記憶萃取與日文 TTS 翻譯設計。",
+                "description": "輕量純文字模型。",
                 "badges": [
                     {"label": "Fast", "variant": "fast"},
                 ],
