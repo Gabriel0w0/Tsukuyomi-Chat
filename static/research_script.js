@@ -1192,6 +1192,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.searchToggleBtn = document.getElementById('toggleChatSearchBtn');
       this.searchInput = document.getElementById('chatSearchInput');
       this.searchClearBtn = document.getElementById('chatSearchClearBtn');
+      this.tempChatBtn = document.getElementById('tempChatBtn');
+      this.isTemporaryChat = false;
+      this.tempMessages = [];
       this.searchQuery = '';
       this.pendingHighlightMsgIndex = null;
 
@@ -1484,6 +1487,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
         }
       });
 
+      this.tempChatBtn?.addEventListener('click', () => {
+        this.toggleTemporaryChat();
+      });
+
       this.searchClearBtn?.addEventListener('click', () => {
         this.searchQuery = '';
         if (this.searchInput) {
@@ -1632,8 +1639,61 @@ function updateChatModelBadge(modelName, syncVision = true) {
       });
     }
 
+    _syncTempChatUi() {
+      const active = this.isTemporaryChat;
+      if (this.tempChatBtn) {
+        this.tempChatBtn.classList.toggle('active', active);
+        this.tempChatBtn.setAttribute('aria-pressed', String(active));
+        this.tempChatBtn.title = active
+          ? '關閉暫時對話，返回一般聊天室'
+          : '暫時對話（不記錄歷史與長期記憶）';
+      }
+      if (this.chatInput && !this.chatInput.disabled) {
+        this.chatInput.placeholder = active
+          ? '在暫時對話中聊聊小秘密...（不會留下紀錄）'
+          : '想問什麼，或單純聊聊天都可以喔 (・ω・)/';
+      }
+    }
+
+    async toggleTemporaryChat(forceState = null) {
+      if (AppState.isBusy()) {
+        showToast(`${AppState.getBusyReason()}，請稍候再切換模式喔～`, 'warning');
+        return;
+      }
+      const nextState = typeof forceState === 'boolean' ? forceState : !this.isTemporaryChat;
+      if (nextState === this.isTemporaryChat) return;
+
+      this.stopActiveTypeWriter();
+      this.isTemporaryChat = nextState;
+      this.tempMessages = [];
+      this._syncTempChatUi();
+
+      if (nextState) {
+        await window.switchMainView?.('chat');
+        document.querySelectorAll('.chat-item').forEach(el => el.classList.remove('active'));
+        this.renderMessages();
+        this.chatInput?.focus();
+      } else {
+        document.querySelectorAll('.chat-item').forEach(el => {
+          const titleEl = el.querySelector('.chat-title');
+          el.classList.toggle('active', titleEl?.textContent === this.currentRoom);
+        });
+        this.renderMessages();
+      }
+    }
+
+    getActiveMessages() {
+      if (this.isTemporaryChat) return this.tempMessages;
+      return this.data[this.currentRoom]?.messages || [];
+    }
+
     selectRoom(roomTitle, highlightMsgIndex = null) {
       this.stopActiveTypeWriter();
+      if (this.isTemporaryChat) {
+        this.isTemporaryChat = false;
+        this.tempMessages = [];
+        this._syncTempChatUi();
+      }
       this.currentRoom = roomTitle;
       this.pendingHighlightMsgIndex = typeof highlightMsgIndex === 'number' ? highlightMsgIndex : null;
       document.querySelectorAll('.chat-item').forEach(el => {
@@ -1662,7 +1722,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
     buildMessageActionsBar(msg, finalAnswer, isLastBotMsg, msgIndex = null, msgDiv = null) {
       const isUser = msg.role === 'user';
       const canEditUser = isUser && typeof msgIndex === 'number' && msgDiv !== null;
-      const canBranch = typeof msgIndex === 'number';
+      const canBranch = typeof msgIndex === 'number' && !this.isTemporaryChat;
       const hasVersions =
         msg.role === 'bot' &&
         Array.isArray(msg.versions) &&
@@ -1786,9 +1846,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
         showToast(`${AppState.getBusyReason()}，請稍候再切換版本喔～`, 'warning');
         return;
       }
-      if (!this.currentRoom || !this.data[this.currentRoom]) return;
-      const roomObj = this.data[this.currentRoom];
-      const msg = roomObj.messages?.[msgIndex];
+      const messages = this.getActiveMessages();
+      const msg = messages?.[msgIndex];
       if (!msg || msg.role !== 'bot' || !Array.isArray(msg.versions) || msg.versions.length <= 1) return;
 
       const curIdx =
@@ -1804,9 +1863,11 @@ function updateChatModelBadge(modelName, syncVision = true) {
       msg.thinking = chosen.thinking || '';
       msg.sources = chosen.sources || [];
       msg.stats = chosen.stats || null;
-      // 切換舊版本後標記需同步後端短期記憶，確保後續對話接續所選版本
-      roomObj.needsHistorySync = true;
-      this.saveData();
+      if (!this.isTemporaryChat && this.data[this.currentRoom]) {
+        // 切換舊版本後標記需同步後端短期記憶，確保後續對話接續所選版本
+        this.data[this.currentRoom].needsHistorySync = true;
+        this.saveData();
+      }
 
       const prevScrollTop = this.chatMessages ? this.chatMessages.scrollTop : 0;
       this.renderMessages();
@@ -1868,7 +1929,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
         showToast(`${AppState.getBusyReason()}，請稍候喔～`, 'warning');
         return;
       }
-      const messages = this.data[this.currentRoom]?.messages;
+      const messages = this.getActiveMessages();
       if (!messages || !messages[msgIndex] || messages[msgIndex].role !== 'user') return;
       if (msgDiv.classList.contains('is-editing')) return;
 
@@ -1934,8 +1995,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
         showToast(`${AppState.getBusyReason()}，請稍候喔～`, 'warning');
         return;
       }
-      if (!this.currentRoom || !this.data[this.currentRoom]) return;
-      const messages = this.data[this.currentRoom].messages;
+      const isTemp = this.isTemporaryChat;
+      if (!isTemp && (!this.currentRoom || !this.data[this.currentRoom])) return;
+      const messages = this.getActiveMessages();
       if (!messages || !messages[msgIndex] || messages[msgIndex].role !== 'user') return;
 
       const cleanText = (rawNewText || '').trim();
@@ -1953,9 +2015,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
       const priorSlice = messages.slice(0, msgIndex);
       const priorHistory = this._buildPriorHistoryPairs(priorSlice);
-
-      // 保留該則之前的對話，並以編輯後內容取代該則訊息（清除後續已過時的回覆）
-      this.data[this.currentRoom].messages = [
+      const nextMessages = [
         ...priorSlice,
         {
           role: 'user',
@@ -1963,23 +2023,32 @@ function updateChatModelBadge(modelName, syncVision = true) {
           images: attachedImages.length > 0 ? attachedImages : undefined
         }
       ];
-      this.saveData();
-      this.renderSidebar();
+
+      if (isTemp) {
+        this.tempMessages = nextMessages;
+      } else {
+        this.data[this.currentRoom].messages = nextMessages;
+        this.saveData();
+        this.renderSidebar();
+      }
       this.renderMessages();
 
       AppState.isChatting = true;
       this.disableInput();
       this.fetchBotResponse(
         cleanText || '請幫我看看這張圖片的內容。',
-        this.currentRoom,
+        isTemp ? '__temporary_chat__' : this.currentRoom,
         attachedImages,
         false,
-        priorHistory
+        priorHistory,
+        null,
+        isTemp
       );
     }
 
     renderMessages() {
-      if (!this.currentRoom || !this.chatMessages) return;
+      if (!this.chatMessages) return;
+      if (!this.isTemporaryChat && !this.currentRoom) return;
       this.stopActiveTypeWriter();
 
       const typingIndicator = document.getElementById('typing-indicator');
@@ -1989,7 +2058,23 @@ function updateChatModelBadge(modelName, syncVision = true) {
         if (child.id !== 'typing-indicator') child.remove();
       });
 
-      const messages = this.data[this.currentRoom]?.messages || [];
+      const messages = this.getActiveMessages();
+
+      if (this.isTemporaryChat && messages.length === 0) {
+        const emptyEl = document.createElement('div');
+        emptyEl.className = 'temp-chat-empty-state';
+        emptyEl.innerHTML = `
+          <svg class="temp-chat-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3.5a8.5 8.5 0 0 1 8.5 8.5" stroke-dasharray="3.6 3.2" />
+            <path d="M20.5 12a8.5 8.5 0 0 1-8.5 8.5" stroke-dasharray="3.6 3.2" />
+            <path d="M12 20.5c-1.4 0-2.75-.34-3.95-.95L4 20.5l.95-3.85A8.46 8.46 0 0 1 3.5 12" stroke-dasharray="3.6 3.2" />
+            <path d="M3.5 12A8.5 8.5 0 0 1 12 3.5" stroke-dasharray="3.6 3.2" />
+          </svg>
+          <h3>今天的小秘密？</h3>
+          <p>這次的聊天不會留下歷史紀錄，月讀醬也不會讀取或更新長期記憶喔～</p>
+        `;
+        this.chatMessages.appendChild(emptyEl);
+      }
       messages.forEach((msg, idx) => {
         const div = document.createElement('div');
         div.className = `chat-message ${msg.role}`;
@@ -2089,31 +2174,38 @@ function updateChatModelBadge(modelName, syncVision = true) {
         return;
       }
 
+      const isTemp = this.isTemporaryChat;
       const userMessage = this.chatInput?.value.trim() || '';
       const attachedImages = [...this.pendingImages];
-      if (!this.currentRoom || (!userMessage && attachedImages.length === 0)) return;
+      if ((!isTemp && !this.currentRoom) || (!userMessage && attachedImages.length === 0)) return;
 
       if (attachedImages.length > 0 && !AppState.supportsVision) {
         showToast('目前模型不支援圖片辨識，請先移除圖片或切換至多模態模型', 'warning', 3200);
         return;
       }
 
-      if (!this.data[this.currentRoom]) {
-        this.data[this.currentRoom] = { messages: [], pinned: false };
-      }
-      const roomObj = this.data[this.currentRoom];
       let historyOverride = null;
-      if (roomObj.needsHistorySync) {
-        historyOverride = this._buildPriorHistoryPairs(roomObj.messages || []);
-        delete roomObj.needsHistorySync;
-      }
-
-      roomObj.messages.push({
+      const userEntry = {
         role: 'user',
         text: userMessage,
         images: attachedImages.length > 0 ? attachedImages : undefined
-      });
-      this.saveData();
+      };
+
+      if (isTemp) {
+        historyOverride = this._buildPriorHistoryPairs(this.tempMessages);
+        this.tempMessages.push(userEntry);
+      } else {
+        if (!this.data[this.currentRoom]) {
+          this.data[this.currentRoom] = { messages: [], pinned: false };
+        }
+        const roomObj = this.data[this.currentRoom];
+        if (roomObj.needsHistorySync) {
+          historyOverride = this._buildPriorHistoryPairs(roomObj.messages || []);
+          delete roomObj.needsHistorySync;
+        }
+        roomObj.messages.push(userEntry);
+        this.saveData();
+      }
 
       this.pendingImages = [];
       this.renderImagePreviews();
@@ -2126,10 +2218,12 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.disableInput();
       this.fetchBotResponse(
         userMessage || '請幫我看看這張圖片的內容。',
-        this.currentRoom,
+        isTemp ? '__temporary_chat__' : this.currentRoom,
         attachedImages,
         false,
-        historyOverride
+        historyOverride,
+        null,
+        isTemp
       );
     }
 
@@ -2138,10 +2232,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
         showToast(`${AppState.getBusyReason()}，請稍候喔～`, 'warning');
         return;
       }
-      if (!this.currentRoom || !this.data[this.currentRoom]) return;
+      const isTemp = this.isTemporaryChat;
+      if (!isTemp && (!this.currentRoom || !this.data[this.currentRoom])) return;
 
-      const roomObj = this.data[this.currentRoom];
-      const messages = roomObj.messages;
+      const messages = this.getActiveMessages();
       if (!messages || messages.length < 2) return;
 
       const lastMsg = messages[messages.length - 1];
@@ -2167,22 +2261,28 @@ function updateChatModelBadge(modelName, syncVision = true) {
       // 確認可重送後再移除上一則 Bot 回覆並重新渲染
       messages.pop();
       let historyOverride = null;
-      if (roomObj.needsHistorySync) {
+      if (isTemp) {
         historyOverride = this._buildPriorHistoryPairs(messages.slice(0, -1));
-        delete roomObj.needsHistorySync;
+      } else {
+        const roomObj = this.data[this.currentRoom];
+        if (roomObj.needsHistorySync) {
+          historyOverride = this._buildPriorHistoryPairs(messages.slice(0, -1));
+          delete roomObj.needsHistorySync;
+        }
+        this.saveData();
       }
-      this.saveData();
       this.renderMessages();
 
       AppState.isChatting = true;
       this.disableInput();
       this.fetchBotResponse(
         prevUserMsg.text || '請幫我看看這張圖片的內容。',
-        this.currentRoom,
+        isTemp ? '__temporary_chat__' : this.currentRoom,
         attachedImages,
         true,
         historyOverride,
-        prevVersions
+        prevVersions,
+        isTemp
       );
     }
 
@@ -2229,7 +2329,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
       if (this.chatInput) {
         this.chatInput.disabled = false;
-        this.chatInput.placeholder = '想問什麼，或單純聊聊天都可以喔 (・ω・)/';
+        this.chatInput.placeholder = this.isTemporaryChat
+          ? '在暫時對話中聊聊小秘密...（不會留下紀錄）'
+          : '想問什麼，或單純聊聊天都可以喔 (・ω・)/';
       }
       if (this.sendBtn) {
         this.sendBtn.disabled = false;
@@ -2246,9 +2348,21 @@ function updateChatModelBadge(modelName, syncVision = true) {
       images = [],
       isRegenerate = false,
       historyOverride = null,
-      existingVersions = null
+      existingVersions = null,
+      isTemporary = false
     ) {
       this.showTyping();
+
+      const isActiveView = () =>
+        isTemporary ? this.isTemporaryChat : (!this.isTemporaryChat && this.currentRoom === targetRoom);
+
+      const getTargetMessages = () => {
+        if (isTemporary) return this.tempMessages;
+        if (!this.data[targetRoom]) {
+          this.data[targetRoom] = { messages: [], pinned: false };
+        }
+        return this.data[targetRoom].messages;
+      };
 
       const buildVersionedBotMsg = (versionObj) => {
         const msg = {
@@ -2308,9 +2422,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
             bubble.appendChild(sourcesDiv);
           }
         } else if (event.type === 'token') {
-          const shouldScroll = this.currentRoom === targetRoom && this.isNearBottom();
+          const shouldScroll = isActiveView() && this.isNearBottom();
           this.hideTyping();
-          if (this.currentRoom === targetRoom) {
+          if (isActiveView()) {
             bubble.style.display = '';
           }
 
@@ -2349,19 +2463,19 @@ function updateChatModelBadge(modelName, syncVision = true) {
           const cleanThinking = event.thinking || '';
           const resolvedSources = event.sources || finalSources;
 
-          if (!this.data[targetRoom]) {
-            this.data[targetRoom] = { messages: [], pinned: false };
-          }
           const botMsg = buildVersionedBotMsg({
             text: cleanReply,
             thinking: cleanThinking,
             sources: resolvedSources,
             stats: event.stats || null
           });
-          this.data[targetRoom].messages.push(botMsg);
-          this.saveData();
+          const msgs = getTargetMessages();
+          msgs.push(botMsg);
+          if (!isTemporary) {
+            this.saveData();
+          }
 
-          if (this.currentRoom === targetRoom) {
+          if (isActiveView()) {
             // 增量完成現有氣泡，避免重建整個聊天室 DOM 與重跑全部 KaTeX/Highlight
             const shouldScroll = this.isNearBottom();
             this.hideTyping();
@@ -2389,7 +2503,6 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
             // 移除舊訊息上的「重新生成」按鈕，只保留在最新一則 Bot 回覆
             this.chatMessages?.querySelectorAll('.msg-regen-btn').forEach(btn => btn.remove());
-            const msgs = this.data[targetRoom].messages;
             bubble.dataset.msgIndex = String(msgs.length - 1);
             const isLastBotMsg = msgs.length >= 2 && msgs[msgs.length - 2]?.role === 'user';
             const actionsBar = this.buildMessageActionsBar(botMsg, cleanReply, isLastBotMsg, msgs.length - 1, bubble);
@@ -2402,7 +2515,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
             bubble.remove();
           }
 
-          if (this.searchQuery.trim()) {
+          if (!isTemporary && this.searchQuery.trim()) {
             this.renderSidebar();
           }
 
@@ -2410,7 +2523,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
             lastAudioUrl = event.audio_url;
             safePlayAudio(lastAudioUrl);
           }
-          if (typeof event.intimacy === "number") {
+          if (!isTemporary && typeof event.intimacy === "number") {
             intimacyLevel = event.intimacy;
             updateIntimacyDisplay();
             localStorage.setItem("intimacyLevel", intimacyLevel);
@@ -2436,12 +2549,13 @@ function updateChatModelBadge(modelName, syncVision = true) {
         const requestBody = {
           message: message,
           images: images,
-          room_id: targetRoom,
+          room_id: isTemporary ? '__temporary__' : targetRoom,
           use_search: this.useWebSearch,
           use_local_rag: activeFiles.length > 0,
           active_files: activeFiles,
           regenerate: isRegenerate,
-          thinking_level: this.thinkingLevel
+          thinking_level: this.thinkingLevel,
+          temporary: isTemporary
         };
         if (Array.isArray(historyOverride)) {
           requestBody.history_override = historyOverride;
@@ -2485,10 +2599,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
             ? `${state.answer}\n\n(You have stopped the output.)`
             : '(You have stopped the output.)';
 
-          if (!this.data[targetRoom]) {
-            this.data[targetRoom] = { messages: [], pinned: false };
-          }
-          this.data[targetRoom].messages.push(
+          getTargetMessages().push(
             buildVersionedBotMsg({
               text: partialAnswer,
               thinking: state.thinking || '',
@@ -2496,9 +2607,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
               stats: null
             })
           );
-          this.saveData();
+          if (!isTemporary) this.saveData();
 
-          if (this.currentRoom === targetRoom) {
+          if (isActiveView()) {
             this.renderMessages();
           } else {
             bubble.remove();
@@ -2521,16 +2632,16 @@ function updateChatModelBadge(modelName, syncVision = true) {
               restoredMsg.versions = existingVersions;
               restoredMsg.activeVersionIndex = existingVersions.length - 1;
             }
-            this.data[targetRoom]?.messages.push(restoredMsg);
+            getTargetMessages().push(restoredMsg);
             showToast(err.message || '重新生成失敗，已保留舊回覆', 'error', 3000);
           } else {
-            this.data[targetRoom]?.messages.push({
+            getTargetMessages().push({
               role: 'bot',
               text: err.message || '出錯了喔！'
             });
           }
-          this.saveData();
-          if (this.currentRoom === targetRoom) {
+          if (!isTemporary) this.saveData();
+          if (isActiveView()) {
             this.renderMessages();
           }
         }

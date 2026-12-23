@@ -5177,3 +5177,94 @@ body.light-theme .model-vision-pill.is-thinking {
   font-variant-numeric: tabular-nums;
   user-select: none;
 }
+
+/* ==================== 暫時對話模式（不記錄歷史與長期記憶） ==================== */
+.topnav .temp-chat-btn {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  transition: width 0.2s ease, padding 0.2s ease, background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.temp-chat-icon {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+
+.temp-chat-label {
+  display: none;
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.topnav .temp-chat-btn:hover {
+  border-color: var(--accent-border);
+  color: var(--accent-purple);
+}
+
+.topnav .temp-chat-btn.active {
+  width: auto;
+  height: 34px;
+  padding: 0 13px;
+  gap: 6px;
+  border-radius: 999px;
+  background: rgba(158, 134, 255, 0.16);
+  border-color: var(--accent-border);
+  color: #e9d5ff;
+}
+
+.topnav .temp-chat-btn.active .temp-chat-icon {
+  color: var(--accent-purple);
+}
+
+.topnav .temp-chat-btn.active .temp-chat-label {
+  display: inline;
+}
+
+body.light-theme .topnav .temp-chat-btn.active {
+  background: rgba(124, 58, 237, 0.12);
+  color: #6d28d9;
+}
+
+.temp-chat-empty-state {
+  margin: auto;
+  padding: 48px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 480px;
+  animation: fadeIn 0.2s ease;
+}
+
+.temp-chat-empty-icon {
+  width: 40px;
+  height: 40px;
+  color: var(--accent-purple);
+  opacity: 0.92;
+}
+
+.temp-chat-empty-state h3 {
+  margin: 0;
+  font-size: 1.55rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: 0.3px;
+}
+
+.temp-chat-empty-state p {
+  margin: 0;
+  font-size: 0.94rem;
+  line-height: 1.65;
+  color: var(--text-secondary);
+}

@@ -214,6 +214,7 @@ class ChatPayload(BaseModel):
     thinking_level: str = "auto"  # "instant" | "auto" | "deep"
     room_id: Optional[str] = None
     history_override: Optional[List[Dict[str, str]]] = None
+    temporary: bool = False
 
 
 class IntimacyUpdatePayload(BaseModel):
@@ -1156,32 +1157,44 @@ async def _prepare_chat_turn(
         )
         return None, err_msg, 400
 
-    history = get_short_term_history(user_id, room_id)
-    if payload.history_override is not None:
-        sanitized: List[Dict[str, str]] = []
-        for turn in payload.history_override[-max(1, int(req_max_memory or MAX_MEMORY)):]:
+    is_temporary = bool(payload.temporary)
+
+    def _sanitize_override(raw_override: Optional[List[Dict[str, str]]]) -> List[Dict[str, str]]:
+        cleaned: List[Dict[str, str]] = []
+        if not raw_override:
+            return cleaned
+        for turn in raw_override[-max(1, int(req_max_memory or MAX_MEMORY)):]:
             if isinstance(turn, dict):
                 u_txt = str(turn.get("user", "")).strip()
                 b_txt = str(turn.get("bot", "")).strip()
                 if u_txt or b_txt:
-                    sanitized.append({"user": u_txt, "bot": b_txt})
-        key = (user_id, _normalize_room_id(room_id))
-        USER_CHAT_HISTORIES[key] = sanitized
-        USER_CHAT_HISTORIES.move_to_end(key)
-        history = sanitized
-        if key[1] == "default":
-            session["chat_history"] = history[-3:]
-    elif payload.regenerate and history:
-        history.pop()
-        if room_id == "default":
-            session["chat_history"] = history[-3:]
+                    cleaned.append({"user": u_txt, "bot": b_txt})
+        return cleaned
+
+    if is_temporary:
+        # 暫時對話模式：僅使用本次前端傳入的記憶體內輪次，完全不讀寫後端歷史
+        history = _sanitize_override(payload.history_override)
+    else:
+        history = get_short_term_history(user_id, room_id)
+        if payload.history_override is not None:
+            sanitized = _sanitize_override(payload.history_override)
+            key = (user_id, _normalize_room_id(room_id))
+            USER_CHAT_HISTORIES[key] = sanitized
+            USER_CHAT_HISTORIES.move_to_end(key)
+            history = sanitized
+            if key[1] == "default":
+                session["chat_history"] = history[-3:]
+        elif payload.regenerate and history:
+            history.pop()
+            if room_id == "default":
+                session["chat_history"] = history[-3:]
     last_bot_msg = history[-1]["bot"] if history else ""
     history_snapshot = list(history)
 
     async def _run_web_search() -> Tuple[str, List[Dict[str, str]], Optional[str]]:
         if not payload.use_search or is_default_image_only:
             return "", [], None
-        if is_pure_memory_recall_query(user_message):
+        if not is_temporary and is_pure_memory_recall_query(user_message):
             logger.info(f"[{log_prefix}] 偵測到個人記憶詢問 ('{user_message}')，自動略過網路搜尋以優先讀取長期記憶")
             return "", [], None
         tavily_key = user_settings["tavilyApiKey"]
@@ -1207,20 +1220,29 @@ async def _prepare_chat_turn(
             active_files=payload.active_files,
         )
 
-    # 並行執行四項獨立檢索／資料庫讀取，大幅縮短首字延遲 (TTFT)
-    user_data, retrieved_memories, web_res, rag_res = await asyncio.gather(
-        get_user_data(user_id),
-        _to_thread(
+    async def _run_memory_retrieval() -> str:
+        if is_temporary:
+            return ""
+        return await _to_thread(
             memory_sys.retrieve_memories,
             user_id,
             raw_user_message,
             top_k=5,
             core_limit=6,
             is_recall_query=is_pure_memory_recall_query(raw_user_message),
-        ),
+        )
+
+    # 並行執行四項獨立檢索／資料庫讀取，大幅縮短首字延遲 (TTFT)
+    user_data, retrieved_memories, web_res, rag_res = await asyncio.gather(
+        get_user_data(user_id),
+        _run_memory_retrieval(),
         _run_web_search(),
         _run_local_rag(),
     )
+
+    if is_temporary:
+        # 暫時對話不注入任何長期記憶事實
+        user_data = {"intimacy": user_data.get("intimacy", 50), "facts": []}
 
     search_context, search_sources, search_warning = web_res
     local_rag_context, local_rag_sources = rag_res
@@ -1314,29 +1336,32 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
         active_model=turn.active_model,
     )
 
-    history_user_entry = (
-        f"[附上 {len(turn.images)} 張圖片] {turn.raw_user_message}".strip()
-        if turn.images
-        else turn.user_message
-    )
-    append_short_term_history(
-        turn.user_id,
-        req.session,
-        history_user_entry,
-        bot_reply,
-        room_id=turn.room_id,
-        max_memory=turn.max_memory,
-    )
-    if not turn.is_default_image_only and not payload.regenerate:
-        background.add_task(
-            update_memory,
-            turn.user_id,
-            turn.raw_user_message,
-            turn.last_bot_msg,
-            turn.max_facts_per_user,
+    if not payload.temporary:
+        history_user_entry = (
+            f"[附上 {len(turn.images)} 張圖片] {turn.raw_user_message}".strip()
+            if turn.images
+            else turn.user_message
         )
-
-    intimacy, total_change = await update_intimacy(turn.user_id, turn.user_message, bot_reply)
+        append_short_term_history(
+            turn.user_id,
+            req.session,
+            history_user_entry,
+            bot_reply,
+            room_id=turn.room_id,
+            max_memory=turn.max_memory,
+        )
+        if not turn.is_default_image_only and not payload.regenerate:
+            background.add_task(
+                update_memory,
+                turn.user_id,
+                turn.raw_user_message,
+                turn.last_bot_msg,
+                turn.max_facts_per_user,
+            )
+        intimacy, total_change = await update_intimacy(turn.user_id, turn.user_message, bot_reply)
+    else:
+        cur_data = await get_user_data(turn.user_id)
+        intimacy, total_change = cur_data.get("intimacy", 50), 0
     audio_url = await generate_tts(bot_reply)
 
     return JSONResponse(
@@ -1455,22 +1480,26 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
             "total_time": round(total_time, 2),
         }
 
-        # 短期歷史與長期記憶僅記錄純文字，絕不寫入 Base64 圖片資料
-        history_user_entry = (
-            f"[附上 {len(turn.images)} 張圖片] {turn.raw_user_message}".strip()
-            if turn.images
-            else turn.user_message
-        )
-        append_short_term_history(
-            turn.user_id,
-            req.session,
-            history_user_entry,
-            bot_reply,
-            room_id=turn.room_id,
-            max_memory=turn.max_memory,
-        )
+        if not payload.temporary:
+            # 短期歷史與長期記憶僅記錄純文字，絕不寫入 Base64 圖片資料
+            history_user_entry = (
+                f"[附上 {len(turn.images)} 張圖片] {turn.raw_user_message}".strip()
+                if turn.images
+                else turn.user_message
+            )
+            append_short_term_history(
+                turn.user_id,
+                req.session,
+                history_user_entry,
+                bot_reply,
+                room_id=turn.room_id,
+                max_memory=turn.max_memory,
+            )
 
-        intimacy, total_change = await update_intimacy(turn.user_id, turn.user_message, bot_reply)
+            intimacy, total_change = await update_intimacy(turn.user_id, turn.user_message, bot_reply)
+        else:
+            cur_data = await get_user_data(turn.user_id)
+            intimacy, total_change = cur_data.get("intimacy", 50), 0
 
         # 1. 文字推論結束後立即送出 done，不再讓 TTS 卡住前端文字渲染
         yield json.dumps({
@@ -1486,8 +1515,8 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
         }, ensure_ascii=False) + "\n"
         await asyncio.sleep(0)
 
-        # 排程背景記憶更新（Starlette 會在串流結束、即 TTS 完畢後執行，避免與 TTS 翻譯搶 GPU 鎖）
-        if not turn.is_default_image_only and not payload.regenerate:
+        # 排程背景記憶更新（暫時對話模式完全不寫入長期記憶）
+        if not payload.temporary and not turn.is_default_image_only and not payload.regenerate:
             background.add_task(
                 update_memory,
                 turn.user_id,
