@@ -4256,25 +4256,13 @@ function updateChatModelBadge(modelName, syncVision = true) {
   function setupQuickModelSwitcher() {
     const selectorBtn = document.getElementById('modelSelectorBtn') || document.querySelector('.chat-model-badge');
     const dropdownMenu = document.getElementById('modelDropdownMenu');
+    const optionsList = document.getElementById('modelOptionsList');
+    const manageShortcutBtn = document.getElementById('quickManageModelsBtn');
     const customInput = document.getElementById('customModelQuickInput');
     const applyCustomBtn = document.getElementById('applyCustomModelBtn');
 
     if (!selectorBtn || !dropdownMenu || selectorBtn.dataset.bound === 'true') return;
     selectorBtn.dataset.bound = 'true';
-
-    selectorBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const isHidden = dropdownMenu.classList.toggle('hidden');
-      selectorBtn.classList.toggle('active', !isHidden);
-    });
-
-    document.addEventListener('click', (e) => {
-      if (!e.target.closest('.chat-model-badge-wrapper')) {
-        dropdownMenu.classList.add('hidden');
-        selectorBtn.classList.remove('active');
-      }
-    });
 
     async function selectNewModel(newModelName) {
       if (!newModelName) return;
@@ -4292,6 +4280,109 @@ function updateChatModelBadge(modelName, syncVision = true) {
       showToast(`聊天模型已切換為：${newModelName}`, 'success', 2500);
     }
 
+    function renderQuickModelOptions(catalog) {
+      if (!optionsList || !catalog || !Array.isArray(catalog.families)) return;
+
+      const downloadedModels = [];
+      const seen = new Set();
+      for (const fam of catalog.families) {
+        for (const m of (fam.models || [])) {
+          if (!m.downloaded) continue;
+          if (m.recommended_role === 'embedding') continue;
+          if (seen.has(m.repo_id)) continue;
+          seen.add(m.repo_id);
+          downloadedModels.push(m);
+        }
+      }
+
+      const currentModelFull =
+        document.getElementById('current-model-name')?.title ||
+        document.getElementById('small-llm-input')?.value?.trim() ||
+        '';
+
+      optionsList.innerHTML = '';
+
+      if (downloadedModels.length === 0) {
+        const emptyLi = document.createElement('li');
+        emptyLi.className = 'model-option-empty';
+        emptyLi.innerHTML = `
+          <span>本機尚未快取任何對話模型</span>
+          <small>點擊右上角「管理」下載模型</small>
+        `;
+        optionsList.appendChild(emptyLi);
+        return;
+      }
+
+      downloadedModels.forEach(m => {
+        const li = document.createElement('li');
+        const isSelected =
+          m.repo_id === currentModelFull ||
+          m.resolved_repo_id === currentModelFull;
+        li.className = 'model-option' + (isSelected ? ' selected' : '');
+        li.dataset.model = m.repo_id;
+
+        const pills = (m.badges || [])
+          .filter(b => b.variant === 'vision' || b.variant === 'thinking')
+          .map(b => `<span class="model-vision-pill ${b.variant === 'thinking' ? 'is-thinking' : ''}">${escapeHtml(b.label)}</span>`)
+          .join('');
+
+        const descText = m.description || m.resolved_repo_id || m.repo_id;
+
+        li.innerHTML = `
+          <div class="model-option-info">
+            <span class="model-option-title">${escapeHtml(m.name)} ${pills}</span>
+            <span class="model-option-desc">${escapeHtml(descText)}</span>
+          </div>
+          <i class="fa-solid fa-check model-check-icon"></i>
+        `;
+
+        li.addEventListener('click', (e) => {
+          e.stopPropagation();
+          selectNewModel(m.repo_id);
+        });
+        optionsList.appendChild(li);
+      });
+    }
+
+    async function refreshQuickModelList() {
+      try {
+        const res = await fetch('/api/models/catalog');
+        if (!res.ok) return;
+        const data = await res.json();
+        renderQuickModelOptions(data);
+      } catch (e) {
+        console.debug('[QuickModel] 同步本機模型清單失敗，保留現有選項:', e);
+      }
+    }
+
+    window.refreshQuickModelSwitcher = refreshQuickModelList;
+
+    selectorBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const isHidden = dropdownMenu.classList.toggle('hidden');
+      selectorBtn.classList.toggle('active', !isHidden);
+      if (!isHidden) {
+        refreshQuickModelList();
+      }
+    });
+
+    manageShortcutBtn?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      dropdownMenu.classList.add('hidden');
+      selectorBtn.classList.remove('active');
+      await window.switchMainView?.('settings');
+      window.openModelManagerSubpage?.();
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.chat-model-badge-wrapper')) {
+        dropdownMenu.classList.add('hidden');
+        selectorBtn.classList.remove('active');
+      }
+    });
+
+    // 保留靜態 HTML 選項在初次載入完成前的可點擊性
     document.querySelectorAll('.model-option').forEach(option => {
       option.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -4311,11 +4402,440 @@ function updateChatModelBadge(modelName, syncVision = true) {
       applyCustomBtn.addEventListener('click', handleCustomApply);
       bindEnterWithIME(customInput, handleCustomApply, false);
     }
+
+    refreshQuickModelList();
+  }
+
+  // =================== 次級選單：管理本機模型 ===================
+  function initModelManagerSubpage() {
+    const mainPanel = document.getElementById('settings-main-panel');
+    const modelsPanel = document.getElementById('settings-models-panel');
+    const openBtn = document.getElementById('openModelManagerBtn');
+    const backBtn = document.getElementById('backFromModelsBtn');
+    const refreshBtn = document.getElementById('refreshModelsBtn');
+    const titleEl = document.getElementById('modelsSubpageTitle');
+    const totalCacheEl = document.getElementById('modelsTotalCacheSize');
+    const entryDescEl = document.getElementById('modelManagerEntryDesc');
+
+    const familiesView = document.getElementById('modelFamiliesView');
+    const familiesList = document.getElementById('modelFamiliesList');
+    const variantsView = document.getElementById('modelVariantsView');
+    const familyDetailHeader = document.getElementById('modelFamilyDetailHeader');
+    const variantsList = document.getElementById('modelVariantsList');
+
+    const customInput = document.getElementById('customModelRepoInput');
+    const customDownloadBtn = document.getElementById('downloadCustomModelBtn');
+
+    if (!mainPanel || !modelsPanel || !openBtn) return;
+
+    let catalogData = { families: [], total_cache_bytes: 0 };
+    let currentFamilyId = null;
+    const activePollers = new Map(); // repo_id -> true
+
+    const BADGE_ICONS = {
+      thinking: 'fa-solid fa-lightbulb',
+      vision: 'fa-solid fa-eye',
+      recommended: 'fa-solid fa-circle-check',
+      best: 'fa-solid fa-crown',
+      new: 'fa-solid fa-sparkles',
+      fast: 'fa-solid fa-bolt'
+    };
+
+    const ROLE_LABELS = {
+      chat: '目前聊天',
+      research: '目前研究',
+      memory: '目前記憶',
+      embedding: '向量嵌入'
+    };
+
+    function formatBytes(bytes) {
+      const b = Number(bytes) || 0;
+      if (b <= 0) return '0 B';
+      const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+      const exp = Math.min(units.length - 1, Math.floor(Math.log(b) / Math.log(1024)));
+      const val = b / Math.pow(1024, exp);
+      return `${val >= 100 ? val.toFixed(0) : val.toFixed(exp >= 3 ? 2 : 1)} ${units[exp]}`;
+    }
+
+    function renderBadgesHtml(badges) {
+      if (!Array.isArray(badges) || badges.length === 0) return '';
+      return `<div class="model-badges-row">${badges.map(b => {
+        const variant = escapeHtml(b.variant || 'fast');
+        const icon = BADGE_ICONS[b.variant] || 'fa-solid fa-tag';
+        return `<span class="model-pill pill-${variant}"><i class="${icon}"></i> ${escapeHtml(b.label)}</span>`;
+      }).join('')}</div>`;
+    }
+
+    function openSubpage() {
+      currentFamilyId = null;
+      mainPanel.classList.add('hidden');
+      modelsPanel.classList.remove('hidden');
+      showFamiliesLevel();
+      fetchCatalog();
+    }
+
+    function closeSubpage() {
+      currentFamilyId = null;
+      modelsPanel.classList.add('hidden');
+      mainPanel.classList.remove('hidden');
+    }
+
+    function showFamiliesLevel() {
+      currentFamilyId = null;
+      if (titleEl) titleEl.textContent = '管理模型';
+      variantsView?.classList.add('hidden');
+      familiesView?.classList.remove('hidden');
+      renderFamilies();
+    }
+
+    function showFamilyVariants(familyId) {
+      const fam = catalogData.families.find(f => f.id === familyId);
+      if (!fam) {
+        showFamiliesLevel();
+        return;
+      }
+      currentFamilyId = familyId;
+      if (titleEl) titleEl.textContent = fam.name;
+      familiesView?.classList.add('hidden');
+      variantsView?.classList.remove('hidden');
+      renderVariants(fam);
+    }
+
+    async function fetchCatalog(silent = false) {
+      if (!silent && refreshBtn) {
+        refreshBtn.classList.add('is-spinning');
+      }
+      try {
+        const res = await fetch('/api/models/catalog');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        catalogData = await res.json();
+
+        if (totalCacheEl) {
+          totalCacheEl.textContent = formatBytes(catalogData.total_cache_bytes);
+        }
+        const totalDownloaded = (catalogData.families || []).reduce(
+          (sum, f) => sum + (Number(f.downloaded_count) || 0), 0
+        );
+        if (entryDescEl) {
+          entryDescEl.textContent = totalDownloaded > 0
+            ? `本機已快取 ${totalDownloaded} 個模型（共 ${formatBytes(catalogData.total_cache_bytes)}）`
+            : '下載新模型、檢視快取空間或刪除不需要的模型';
+        }
+
+        // 若有背景進行中的下載任務，自動恢復輪詢
+        Object.entries(catalogData.active_downloads || {}).forEach(([repoId, info]) => {
+          if (info?.job_id && !activePollers.has(repoId)) {
+            pollDownloadJob(info.job_id, repoId);
+          }
+        });
+
+        if (currentFamilyId) {
+          showFamilyVariants(currentFamilyId);
+        } else {
+          renderFamilies();
+        }
+        window.refreshQuickModelSwitcher?.();
+      } catch (e) {
+        console.error('[ModelManager] 載入模型清單失敗:', e);
+        if (!silent) showToast('無法取得本機模型清單', 'error');
+      } finally {
+        refreshBtn?.classList.remove('is-spinning');
+      }
+    }
+
+    function renderFamilies() {
+      if (!familiesList) return;
+      familiesList.innerHTML = '';
+
+      (catalogData.families || []).forEach(fam => {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'model-family-card';
+
+        const countText = fam.downloaded_count > 0
+          ? `${fam.total_models} 個版本 (${fam.downloaded_count} 已下載)`
+          : `${fam.total_models} 個版本`;
+
+        const checkHtml = fam.downloaded_count > 0
+          ? '<span class="model-downloaded-check" title="已有已下載版本"><i class="fa-solid fa-check"></i></span>'
+          : '';
+
+        card.innerHTML = `
+          <div class="model-family-main">
+            <div class="model-family-top">
+              <div class="model-family-title-wrap">
+                <i class="${escapeHtml(fam.icon || 'fa-solid fa-cube')} model-family-icon"></i>
+                <span class="model-family-name">${escapeHtml(fam.name)}</span>
+              </div>
+              ${checkHtml}
+            </div>
+            <p class="model-family-desc">${escapeHtml(fam.description || '')}</p>
+            <div class="model-family-count">${escapeHtml(countText)}</div>
+            ${renderBadgesHtml(fam.badges)}
+          </div>
+          <i class="fa-solid fa-chevron-right model-family-chevron"></i>
+        `;
+
+        card.addEventListener('click', () => showFamilyVariants(fam.id));
+        familiesList.appendChild(card);
+      });
+    }
+
+    function renderVariants(fam) {
+      if (!variantsList) return;
+      if (familyDetailHeader) {
+        familyDetailHeader.innerHTML = `
+          <p class="model-family-desc">${escapeHtml(fam.description || '')}</p>
+          ${renderBadgesHtml(fam.badges)}
+        `;
+      }
+
+      variantsList.innerHTML = '';
+      (fam.models || []).forEach(m => {
+        const card = document.createElement('div');
+        card.className = 'model-variant-card' + (m.downloaded ? ' is-downloaded' : '');
+        card.dataset.repoId = m.repo_id;
+
+        const sizeLabel = m.downloaded
+          ? `已下載 · ${formatBytes(m.size_bytes)}`
+          : (m.est_size ? `預估 ${m.est_size}` : '未下載');
+
+        const roleTagsHtml = (m.in_use_as || []).length > 0
+          ? `<div class="model-role-tags">${m.in_use_as.map(r => `<span class="model-role-tag">${escapeHtml(ROLE_LABELS[r] || r)}</span>`).join('')}</div>`
+          : '';
+
+        const progressHtml = m.downloading
+          ? `<div class="model-download-progress">
+               <div class="model-progress-track"><div class="model-progress-fill" style="width:${Number(m.download_progress) || 0}%"></div></div>
+               <span class="model-progress-text">下載中 ${Number(m.download_progress) || 0}%...</span>
+             </div>`
+          : '';
+
+        const isEmbedding = m.recommended_role === 'embedding';
+        const isInUse = (m.in_use_as || []).some(r => r === 'chat' || r === 'memory');
+
+        card.innerHTML = `
+          <div class="model-variant-header">
+            <div>
+              <div class="model-variant-name">
+                ${escapeHtml(m.name)}
+                ${m.downloaded ? '<span class="model-downloaded-check small"><i class="fa-solid fa-check"></i></span>' : ''}
+              </div>
+              <div class="model-variant-repo">${escapeHtml(m.resolved_repo_id || m.repo_id)}</div>
+            </div>
+            <span class="model-variant-size">${escapeHtml(sizeLabel)}</span>
+          </div>
+          ${m.description ? `<p class="model-variant-desc">${escapeHtml(m.description)}</p>` : ''}
+          ${renderBadgesHtml(m.badges)}
+          ${roleTagsHtml}
+          ${progressHtml}
+          <div class="model-variant-actions"></div>
+        `;
+
+        const actionsEl = card.querySelector('.model-variant-actions');
+        if (m.downloading) {
+          const busyBtn = document.createElement('button');
+          busyBtn.type = 'button';
+          busyBtn.className = 'model-act-btn downloading';
+          busyBtn.disabled = true;
+          busyBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 背景下載中...';
+          actionsEl.appendChild(busyBtn);
+        } else if (!m.downloaded) {
+          const dlBtn = document.createElement('button');
+          dlBtn.type = 'button';
+          dlBtn.className = 'model-act-btn primary';
+          dlBtn.innerHTML = '<i class="fa-solid fa-download"></i> 下載模型';
+          dlBtn.addEventListener('click', () => startDownload(m.repo_id));
+          actionsEl.appendChild(dlBtn);
+        } else {
+          if (!isEmbedding) {
+            const useChatBtn = document.createElement('button');
+            useChatBtn.type = 'button';
+            useChatBtn.className = 'model-act-btn secondary';
+            useChatBtn.innerHTML = '<i class="fa-regular fa-comments"></i> 設為聊天';
+            useChatBtn.addEventListener('click', () => applyModelAs(m.repo_id, 'chat'));
+            actionsEl.appendChild(useChatBtn);
+
+            const useResBtn = document.createElement('button');
+            useResBtn.type = 'button';
+            useResBtn.className = 'model-act-btn secondary';
+            useResBtn.innerHTML = '<i class="fa-solid fa-flask"></i> 設為研究';
+            useResBtn.addEventListener('click', () => applyModelAs(m.repo_id, 'research'));
+            actionsEl.appendChild(useResBtn);
+          }
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'model-act-btn danger';
+          delBtn.innerHTML = '<i class="fa-solid fa-trash"></i> 刪除快取';
+          if (isInUse) {
+            delBtn.disabled = true;
+            delBtn.title = '此模型正載入使用中，請先切換其他模型再刪除';
+          } else {
+            delBtn.addEventListener('click', () => confirmDeleteModel(m));
+          }
+          actionsEl.appendChild(delBtn);
+        }
+
+        variantsList.appendChild(card);
+      });
+    }
+
+    async function startDownload(repoId) {
+      const cleanId = (repoId || '').trim();
+      if (!cleanId) {
+        showToast('請輸入 HuggingFace 模型 ID', 'warning');
+        return;
+      }
+      try {
+        const res = await fetch('/api/models/download', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ repo_id: cleanId })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          showToast(data.error || '無法啟動下載', 'error', 3500);
+          return;
+        }
+        showToast(`開始在背景下載：${data.repo_id}`, 'info', 2600);
+        await fetchCatalog(true);
+        pollDownloadJob(data.job_id, data.repo_id);
+      } catch (e) {
+        showToast(`下載啟動失敗: ${e.message}`, 'error');
+      }
+    }
+
+    async function pollDownloadJob(jobId, repoId) {
+      if (activePollers.has(repoId)) return;
+      activePollers.set(repoId, true);
+      const delay = (ms) => new Promise(r => setTimeout(r, ms));
+      try {
+        for (let i = 0; i < 1800; i++) {
+          await delay(1500);
+          const res = await fetch(`/api/models/download/${jobId}`);
+          if (!res.ok) break;
+          const job = await res.json();
+
+          // 更新頁面上對應卡片的進度條
+          const card = variantsList?.querySelector(`.model-variant-card[data-repo-id="${CSS.escape(job.raw_repo_id || repoId)}"]`)
+            || variantsList?.querySelector(`.model-variant-card[data-repo-id="${CSS.escape(repoId)}"]`);
+          if (card) {
+            const fill = card.querySelector('.model-progress-fill');
+            const txt = card.querySelector('.model-progress-text');
+            if (fill) fill.style.width = `${Number(job.progress) || 0}%`;
+            if (txt) txt.textContent = job.message || `下載中 ${Number(job.progress) || 0}%...`;
+          }
+
+          if (job.status === 'completed') {
+            showToast(`模型下載完成：${repoId} ✨`, 'success', 3200);
+            await fetchCatalog(true);
+            return;
+          }
+          if (job.status === 'failed') {
+            showToast(job.error || `模型下載失敗：${repoId}`, 'error', 4500);
+            await fetchCatalog(true);
+            return;
+          }
+        }
+      } catch (e) {
+        console.warn('[ModelManager] 輪詢下載進度中斷:', e);
+      } finally {
+        activePollers.delete(repoId);
+      }
+    }
+
+    async function confirmDeleteModel(model) {
+      const ok = await showCustomConfirm({
+        title: '刪除本機模型快取',
+        message: `確定要刪除「${model.name}」（${formatBytes(model.size_bytes)}）嗎？\n刪除後將立即釋放硬碟空間，日後若需使用可再次下載。`,
+        confirmText: '確定刪除',
+        danger: true
+      });
+      if (!ok) return;
+
+      try {
+        const res = await fetch('/api/models/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ repo_id: model.repo_id })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          showToast(data.error || '刪除失敗', 'warning', 3500);
+          return;
+        }
+        showToast(`已刪除快取，釋放 ${formatBytes(data.freed_bytes)}`, 'success', 2800);
+        await fetchCatalog(true);
+      } catch (e) {
+        showToast(`刪除失敗: ${e.message}`, 'error');
+      }
+    }
+
+    async function applyModelAs(repoId, role) {
+      try {
+        const settings = await loadSettings(false);
+        if (role === 'chat') {
+          settings.smallLLM = repoId;
+          const el = document.getElementById('small-llm-input');
+          if (el) el.value = repoId;
+          updateChatModelBadge(repoId);
+        } else if (role === 'research') {
+          settings.smartLLM = repoId;
+          const el = document.getElementById('smart-llm-input');
+          if (el) el.value = repoId;
+        }
+        const ok = await saveSettings(settings);
+        if (ok) {
+          showToast(
+            role === 'chat' ? `已套用為聊天模型：${repoId}` : `已套用為研究模型：${repoId}`,
+            'success',
+            2500
+          );
+          await fetchCatalog(true);
+        }
+      } catch (e) {
+        showToast(`套用模型失敗: ${e.message}`, 'error');
+      }
+    }
+
+    openBtn.addEventListener('click', openSubpage);
+    backBtn?.addEventListener('click', () => {
+      if (currentFamilyId) {
+        showFamiliesLevel();
+      } else {
+        closeSubpage();
+      }
+    });
+    refreshBtn?.addEventListener('click', () => fetchCatalog(false));
+
+    if (customDownloadBtn && customInput) {
+      const handleCustomDownload = () => {
+        const val = customInput.value.trim();
+        if (!val) {
+          showToast('請輸入 HuggingFace 模型 ID', 'warning');
+          return;
+        }
+        startDownload(val);
+        customInput.value = '';
+      };
+      customDownloadBtn.addEventListener('click', handleCustomDownload);
+      bindEnterWithIME(customInput, handleCustomDownload, false);
+    }
+
+    // 每次點擊頂部設定按鈕時，回到設定主頁並背景更新摘要數字
+    document.getElementById('settingsBtn')?.addEventListener('click', () => {
+      closeSubpage();
+      fetchCatalog(true);
+    });
+
+    window.openModelManagerSubpage = openSubpage;
   }
 
   document.addEventListener('DOMContentLoaded', () => {
     initSettingsPage();
     setupQuickModelSwitcher();
+    initModelManagerSubpage();
   });
 
   window.getSettings = loadSettings;

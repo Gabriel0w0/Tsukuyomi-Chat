@@ -221,7 +221,10 @@
                 <!-- 向上彈出的模型選擇選單 -->
                 <div class="model-dropdown-menu hidden" id="modelDropdownMenu">
                   <div class="model-dropdown-header">
-                    <span><i class="fa-solid fa-bolt"></i> 快速切換模型 (MLX / Local)</span>
+                    <span><i class="fa-solid fa-bolt"></i> 本機已下載模型</span>
+                    <button type="button" id="quickManageModelsBtn" class="model-manage-shortcut-btn" title="下載或刪除模型">
+                      <i class="fa-solid fa-sliders"></i> 管理
+                    </button>
                   </div>
                   <ul class="model-options-list" id="modelOptionsList">
                     <li class="model-option" data-model="mlx-community/gemma-3-4b-it-8bit">
@@ -421,54 +424,68 @@
       <!-- 3. 設定視圖 -->
       <div id="settings-view" class="view-section" style="display: none;">
         <div class="settings-container">
-          <button class="back-to-chat-btn" id="backToChatBtn" type="button">
-            <i class="fa fa-arrow-left"></i> 返回
-          </button>
+          <div id="settings-main-panel">
+            <button class="back-to-chat-btn" id="backToChatBtn" type="button">
+              <i class="fa fa-arrow-left"></i> 返回
+            </button>
 
-          <div class="settings-header">
-            <h2><i class="fa fa-cog"></i> 設定</h2>
-            <p>個人化你專屬的月讀醬</p>
-          </div>
-
-          <div class="settings-content">
-            <!-- 外觀設定 -->
-            <div class="settings-section">
-              <h3 class="section-title">
-                <i class="fa fa-palette"></i>
-                外觀
-              </h3>
-
-              <div class="setting-item">
-                <div class="setting-info">
-                  <label for="theme-select">主題配色</label>
-                  <span class="setting-description">選擇你喜歡的主題配色</span>
-                </div>
-                <select id="theme-select" class="setting-select">
-                  <option value="dark">暗色主題</option>
-                  <option value="light">亮色主題</option>
-                </select>
-              </div>
-
-              <div class="setting-item">
-                <div class="setting-info">
-                  <label for="font-size-slider">字體大小</label>
-                  <span class="setting-description">調整聊天訊息的字體大小</span>
-                </div>
-                <div class="slider-container">
-                  <input type="range" id="font-size-slider" min="12" max="20" value="16" step="1">
-                  <span class="slider-value" id="font-size-value">16px</span>
-                </div>
-              </div>
+            <div class="settings-header">
+              <h2><i class="fa fa-cog"></i> 設定</h2>
+              <p>個人化你專屬的月讀醬</p>
             </div>
 
-            <!-- 研究與模型設定 -->
-            <div class="settings-section">
-              <h3 class="section-title">
-                <i class="fa fa-flask"></i>
-                模型與研究
-              </h3>
+            <div class="settings-content">
+              <!-- 外觀設定 -->
+              <div class="settings-section">
+                <h3 class="section-title">
+                  <i class="fa fa-palette"></i>
+                  外觀
+                </h3>
 
-              <div class="setting-item">
+                <div class="setting-item">
+                  <div class="setting-info">
+                    <label for="theme-select">主題配色</label>
+                    <span class="setting-description">選擇你喜歡的主題配色</span>
+                  </div>
+                  <select id="theme-select" class="setting-select">
+                    <option value="dark">暗色主題</option>
+                    <option value="light">亮色主題</option>
+                  </select>
+                </div>
+
+                <div class="setting-item">
+                  <div class="setting-info">
+                    <label for="font-size-slider">字體大小</label>
+                    <span class="setting-description">調整聊天訊息的字體大小</span>
+                  </div>
+                  <div class="slider-container">
+                    <input type="range" id="font-size-slider" min="12" max="20" value="16" step="1">
+                    <span class="slider-value" id="font-size-value">16px</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 研究與模型設定 -->
+              <div class="settings-section">
+                <h3 class="section-title">
+                  <i class="fa fa-flask"></i>
+                  模型與研究
+                </h3>
+
+                <button type="button" id="openModelManagerBtn" class="settings-subpage-entry">
+                  <div class="subpage-entry-left">
+                    <div class="subpage-entry-icon">
+                      <i class="fa-solid fa-cubes"></i>
+                    </div>
+                    <div class="setting-info">
+                      <span class="subpage-entry-title">管理本機模型</span>
+                      <span class="setting-description" id="modelManagerEntryDesc">下載新模型、檢視快取空間或刪除不需要的模型</span>
+                    </div>
+                  </div>
+                  <i class="fa-solid fa-chevron-right subpage-entry-chevron"></i>
+                </button>
+
+                <div class="setting-item">
                 <div class="setting-info">
                   <label for="tavily-api-input">Tavily API Key</label>
                   <span class="setting-description">用於網路搜尋的 API 金鑰</span>
@@ -558,6 +575,53 @@
                   <i class="fa fa-vial"></i> 測試 API
                 </button>
               </div>
+            </div>
+          </div>
+          </div>
+
+          <!-- 次級選單：管理本機模型 -->
+          <div id="settings-models-panel" class="models-subpage hidden">
+            <div class="models-subpage-topbar">
+              <button type="button" id="backFromModelsBtn" class="models-back-circle" title="返回">
+                <i class="fa-solid fa-chevron-left"></i>
+              </button>
+              <h2 id="modelsSubpageTitle" class="models-subpage-title">管理模型</h2>
+              <button type="button" id="refreshModelsBtn" class="models-refresh-btn" title="重新掃描本機快取">
+                <i class="fa-solid fa-rotate"></i>
+              </button>
+            </div>
+
+            <div class="models-storage-bar">
+              <span><i class="fa-solid fa-hard-drive"></i> 本機模型快取總佔用</span>
+              <strong id="modelsTotalCacheSize">掃描中...</strong>
+            </div>
+
+            <!-- 第一層：模型家族卡片 -->
+            <div id="modelFamiliesView">
+              <div class="models-group-label">Featured</div>
+              <div id="modelFamiliesList" class="model-families-list"></div>
+
+              <!-- 自訂 HuggingFace 模型下載 -->
+              <div class="model-custom-box">
+                <div class="model-custom-header">
+                  <i class="fa-solid fa-cloud-arrow-down"></i>
+                  <span>下載自訂 HuggingFace 模型</span>
+                </div>
+                <p class="model-custom-desc">輸入任意公開的 HuggingFace 模型 ID，下載完成後即可於設定頁套用。</p>
+                <div class="model-custom-row">
+                  <input type="text" id="customModelRepoInput" class="text-input"
+                    placeholder="例如：mlx-community/Llama-3.2-3B-Instruct-4bit" autocomplete="off">
+                  <button type="button" id="downloadCustomModelBtn" class="primary-btn">
+                    <i class="fa-solid fa-download"></i> 下載
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 第二層：單一家族內的模型版本列表 -->
+            <div id="modelVariantsView" class="hidden">
+              <div id="modelFamilyDetailHeader" class="model-family-detail-header"></div>
+              <div id="modelVariantsList" class="model-variants-list"></div>
             </div>
           </div>
         </div>

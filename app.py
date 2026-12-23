@@ -1933,3 +1933,549 @@ async def test_tavily_api(request: Request):
     except Exception as e:
         logger.error(f"測試 API 失敗: {e}")
         return JSONResponse({"success": False, "message": str(e)}, status_code=500)
+
+
+# ==================== 本機模型管理 API (下載 / 查詢 / 刪除) ====================
+
+_HF_REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+class ModelRepoPayload(BaseModel):
+    repo_id: str
+
+
+MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
+    {
+        "id": "gemma4",
+        "name": "Gemma 4",
+        "icon": "fa-brands fa-google",
+        "description": "Google 最新世代開源多模態模型，支援深度思考、圖片理解與長上下文對話。",
+        "badges": [
+            {"label": "New", "variant": "new"},
+            {"label": "Thinking", "variant": "thinking"},
+            {"label": "Vision", "variant": "vision"},
+            {"label": "Recommended", "variant": "recommended"},
+        ],
+        "models": [
+            {
+                "repo_id": "mlx-community/gemma-4-e4b-it-4bit",
+                "name": "Gemma 4 E4B (4-bit)",
+                "est_size": "~4.8 GB",
+                "description": "兼顧速度、視覺理解與深度思考的主力推薦模型。",
+                "badges": [
+                    {"label": "Thinking", "variant": "thinking"},
+                    {"label": "Vision", "variant": "vision"},
+                    {"label": "Recommended", "variant": "recommended"},
+                ],
+                "recommended_role": "chat",
+            },
+        ],
+    },
+    {
+        "id": "gemma3",
+        "name": "Gemma 3",
+        "icon": "fa-brands fa-google",
+        "description": "穩定且成熟的多模態家族，從 1B 輔助模型到 12B 深度研究版本一應俱全。",
+        "badges": [
+            {"label": "Vision", "variant": "vision"},
+            {"label": "Recommended", "variant": "recommended"},
+        ],
+        "models": [
+            {
+                "repo_id": "mlx-community/gemma-3-4b-it-8bit",
+                "name": "Gemma 3 4B (8-bit)",
+                "est_size": "~4.6 GB",
+                "description": "高精準度 8-bit 量化，日常對話與圖片辨識穩定流暢。",
+                "badges": [
+                    {"label": "Vision", "variant": "vision"},
+                    {"label": "Recommended", "variant": "recommended"},
+                ],
+                "recommended_role": "chat",
+            },
+            {
+                "repo_id": "mlx-community/gemma-3-4b-it-4bit",
+                "name": "Gemma 3 4B (4-bit)",
+                "est_size": "~2.7 GB",
+                "description": "低記憶體佔用的多模態版本，適合 16GB 以下裝置。",
+                "badges": [
+                    {"label": "Vision", "variant": "vision"},
+                    {"label": "Fast", "variant": "fast"},
+                ],
+                "recommended_role": "chat",
+            },
+            {
+                "repo_id": "mlx-community/gemma-3-12b-it-4bit",
+                "name": "Gemma 3 12B (4-bit)",
+                "est_size": "~7.2 GB",
+                "description": "大參數量推理表現優異，適合深度研究報告撰寫。",
+                "badges": [
+                    {"label": "Vision", "variant": "vision"},
+                    {"label": "Best", "variant": "best"},
+                ],
+                "recommended_role": "research",
+            },
+            {
+                "repo_id": "mlx-community/gemma-3-1b-it-4bit",
+                "name": "Gemma 3 1B (4-bit)",
+                "est_size": "~0.8 GB",
+                "description": "極輕量純文字模型，專為長期記憶萃取與日文 TTS 翻譯設計。",
+                "badges": [
+                    {"label": "Fast", "variant": "fast"},
+                ],
+                "recommended_role": "memory",
+            },
+        ],
+    },
+    {
+        "id": "qwen3",
+        "name": "Qwen 3",
+        "icon": "fa-solid fa-microchip",
+        "description": "繁體中文與程式碼能力突出的開源思考模型家族，支援切換思考模式。",
+        "badges": [
+            {"label": "Thinking", "variant": "thinking"},
+            {"label": "Fast", "variant": "fast"},
+        ],
+        "models": [
+            {
+                "repo_id": "mlx-community/Qwen3-4B-4bit",
+                "name": "Qwen 3 4B (4-bit)",
+                "est_size": "~2.5 GB",
+                "description": "回應迅速、中文語氣自然，適合日常問答與程式碼輔助。",
+                "badges": [
+                    {"label": "Thinking", "variant": "thinking"},
+                    {"label": "Fast", "variant": "fast"},
+                ],
+                "recommended_role": "chat",
+            },
+            {
+                "repo_id": "mlx-community/Qwen3-8B-4bit",
+                "name": "Qwen 3 8B (4-bit)",
+                "est_size": "~4.9 GB",
+                "description": "更強的中文推理與長文整合能力，適合研究與技術解析。",
+                "badges": [
+                    {"label": "Thinking", "variant": "thinking"},
+                    {"label": "Best", "variant": "best"},
+                ],
+                "recommended_role": "research",
+            },
+        ],
+    },
+]
+
+MODEL_DOWNLOAD_JOBS: Dict[str, Dict[str, Any]] = {}
+MODEL_DOWNLOAD_LOCK = threading.Lock()
+
+
+def _validate_hf_repo_id(repo_id: str) -> str:
+    clean = (repo_id or "").strip()
+    if not clean or ".." in clean or not _HF_REPO_ID_RE.match(clean):
+        raise ValueError("模型 ID 格式不正確，請使用 HuggingFace 格式（例如：mlx-community/gemma-3-4b-it-8bit）")
+    return clean
+
+
+def _resolve_repo_for_current_backend(repo_id: str) -> str:
+    try:
+        from mlx_engine import resolve_model_for_backend
+
+        return resolve_model_for_backend(repo_id)
+    except Exception:
+        return repo_id
+
+
+def _scan_hf_cache_models() -> Tuple[Dict[str, Dict[str, Any]], int]:
+    """掃描本機 HuggingFace Hub 快取中的所有 model repo"""
+    try:
+        from huggingface_hub import scan_cache_dir
+    except ImportError:
+        return {}, 0
+
+    try:
+        cache_info = scan_cache_dir()
+    except Exception:
+        return {}, 0
+
+    repos: Dict[str, Dict[str, Any]] = {}
+    total_bytes = 0
+    for repo in cache_info.repos:
+        if getattr(repo, "repo_type", None) != "model":
+            continue
+        size = int(getattr(repo, "size_on_disk", 0) or 0)
+        revs = [rev.commit_hash for rev in getattr(repo, "revisions", []) if getattr(rev, "commit_hash", None)]
+        repos[repo.repo_id] = {
+            "repo_id": repo.repo_id,
+            "size_bytes": size,
+            "revisions": revs,
+            "nb_files": int(getattr(repo, "nb_files", 0) or 0),
+        }
+        total_bytes += size
+    return repos, total_bytes
+
+
+def _schedule_download_job_cleanup(job_id: str, delay_seconds: int = 900) -> None:
+    def _cleanup():
+        time.sleep(delay_seconds)
+        with MODEL_DOWNLOAD_LOCK:
+            job = MODEL_DOWNLOAD_JOBS.get(job_id)
+            if job and job.get("status") in ("completed", "failed"):
+                MODEL_DOWNLOAD_JOBS.pop(job_id, None)
+
+    threading.Thread(target=_cleanup, daemon=True).start()
+
+
+def _run_model_download_job(job_id: str, repo_id: str) -> None:
+    """背景執行 huggingface_hub.snapshot_download 並回報下載進度"""
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError as e:
+        with MODEL_DOWNLOAD_LOCK:
+            MODEL_DOWNLOAD_JOBS[job_id].update({
+                "status": "failed",
+                "error": f"缺少 huggingface_hub 套件: {e}",
+                "message": "無法下載模型",
+            })
+        _schedule_download_job_cleanup(job_id)
+        return
+
+    byte_bars: Dict[int, List[int]] = {}
+    bar_lock = threading.Lock()
+
+    class _TrackerTqdm:
+        """相容 tqdm 介面的輕量進度追蹤器，回報已下載位元組比例"""
+        _next_id = 0
+
+        def __init__(self, iterable=None, *args, total=None, unit=None, **kwargs):
+            self.iterable = iterable
+            self.total = int(total) if total else 0
+            self.n = 0
+            self.unit = str(unit or "")
+            with bar_lock:
+                _TrackerTqdm._next_id += 1
+                self._id = _TrackerTqdm._next_id
+                # 追蹤位元組級進度條（huggingface_hub 檔案下載使用 unit='B'）
+                if self.unit.upper().startswith("B") and self.total > 0:
+                    byte_bars[self._id] = [0, self.total]
+
+        def __iter__(self):
+            if self.iterable is None:
+                return iter(())
+            for item in self.iterable:
+                yield item
+                self.update(1)
+
+        def update(self, n=1):
+            self.n += int(n or 0)
+            with bar_lock:
+                if self._id in byte_bars:
+                    byte_bars[self._id][0] = min(self.n, byte_bars[self._id][1])
+                    dl = sum(v[0] for v in byte_bars.values())
+                    tot = sum(v[1] for v in byte_bars.values())
+                    pct = int(min(99, round(dl * 100 / tot))) if tot > 0 else 0
+                    with MODEL_DOWNLOAD_LOCK:
+                        job = MODEL_DOWNLOAD_JOBS.get(job_id)
+                        if job:
+                            job["downloaded_bytes"] = dl
+                            job["total_bytes"] = tot
+                            job["progress"] = pct
+                            job["message"] = f"正在下載 {repo_id} ({pct}%)"
+
+        def close(self):
+            pass
+
+        def set_description(self, *args, **kwargs):
+            pass
+
+        def set_postfix(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+        @classmethod
+        def get_lock(cls):
+            return bar_lock
+
+        @classmethod
+        def set_lock(cls, lock):
+            pass
+
+    try:
+        logger.info(f"[ModelManager] 開始下載模型: {repo_id} (job={job_id})")
+        with MODEL_DOWNLOAD_LOCK:
+            MODEL_DOWNLOAD_JOBS[job_id].update({
+                "status": "downloading",
+                "message": f"正在連線 HuggingFace 下載 {repo_id}...",
+            })
+
+        try:
+            snapshot_download(repo_id=repo_id, tqdm_class=_TrackerTqdm)
+        except TypeError:
+            # 舊版 huggingface_hub 若不支援 tqdm_class 則直接下載
+            snapshot_download(repo_id=repo_id)
+
+        with MODEL_DOWNLOAD_LOCK:
+            MODEL_DOWNLOAD_JOBS[job_id].update({
+                "status": "completed",
+                "progress": 100,
+                "message": f"已完成下載：{repo_id}",
+            })
+        logger.info(f"[ModelManager] ✅ 模型下載完成: {repo_id}")
+    except Exception as e:
+        logger.error(f"[ModelManager] ❌ 模型下載失敗 ({repo_id}): {e}", exc_info=True)
+        with MODEL_DOWNLOAD_LOCK:
+            MODEL_DOWNLOAD_JOBS[job_id].update({
+                "status": "failed",
+                "error": str(e),
+                "message": f"下載失敗: {e}",
+            })
+    finally:
+        _schedule_download_job_cleanup(job_id)
+
+
+@app.get("/api/models/catalog")
+async def get_models_catalog(request: Request):
+    """取得推薦模型家族清單與本機 HuggingFace 快取狀態"""
+    user_id = ensure_user_id_in_session(request.session)
+    user_settings = await fetch_user_settings_dict(user_id)
+    cached_repos, total_cache_bytes = await _to_thread(_scan_hf_cache_models)
+
+    active_roles_map: Dict[str, List[str]] = {}
+    for role_key, setting_key in (
+        ("chat", "smallLLM"),
+        ("research", "smartLLM"),
+        ("memory", "memoryLLM"),
+    ):
+        raw_id = (user_settings.get(setting_key) or "").strip()
+        if raw_id:
+            active_roles_map.setdefault(raw_id, []).append(role_key)
+            resolved = _resolve_repo_for_current_backend(raw_id)
+            if resolved != raw_id:
+                active_roles_map.setdefault(resolved, []).append(role_key)
+
+    with MODEL_DOWNLOAD_LOCK:
+        active_downloads = {
+            job["repo_id"]: {
+                "job_id": jid,
+                "status": job["status"],
+                "progress": job.get("progress", 0),
+                "message": job.get("message", ""),
+            }
+            for jid, job in MODEL_DOWNLOAD_JOBS.items()
+            if job.get("status") == "downloading"
+        }
+
+    known_repo_ids = set()
+    families_out: List[Dict[str, Any]] = []
+
+    for fam in MODEL_CATALOG_FAMILIES:
+        models_out: List[Dict[str, Any]] = []
+        downloaded_count = 0
+        for m in fam["models"]:
+            raw_id = m["repo_id"]
+            resolved_id = _resolve_repo_for_current_backend(raw_id)
+            known_repo_ids.add(raw_id)
+            known_repo_ids.add(resolved_id)
+
+            cache_hit = cached_repos.get(resolved_id) or cached_repos.get(raw_id)
+            is_downloaded = cache_hit is not None
+            if is_downloaded:
+                downloaded_count += 1
+
+            dl_info = active_downloads.get(resolved_id) or active_downloads.get(raw_id)
+            in_use_as = list(dict.fromkeys(
+                active_roles_map.get(raw_id, []) + active_roles_map.get(resolved_id, [])
+            ))
+
+            models_out.append({
+                "repo_id": raw_id,
+                "resolved_repo_id": resolved_id,
+                "name": m["name"],
+                "est_size": m["est_size"],
+                "description": m["description"],
+                "badges": m.get("badges", []),
+                "recommended_role": m.get("recommended_role", "chat"),
+                "downloaded": is_downloaded,
+                "size_bytes": cache_hit["size_bytes"] if cache_hit else 0,
+                "in_use_as": in_use_as,
+                "downloading": dl_info is not None,
+                "download_job_id": dl_info["job_id"] if dl_info else None,
+                "download_progress": dl_info["progress"] if dl_info else 0,
+            })
+
+        families_out.append({
+            "id": fam["id"],
+            "name": fam["name"],
+            "icon": fam["icon"],
+            "description": fam["description"],
+            "badges": fam["badges"],
+            "total_models": len(models_out),
+            "downloaded_count": downloaded_count,
+            "models": models_out,
+        })
+
+    # 將本機已快取但不在推薦清單內的模型整理到「其他本機模型」家族
+    other_models: List[Dict[str, Any]] = []
+    for repo_id, info in sorted(cached_repos.items(), key=lambda kv: kv[1]["size_bytes"], reverse=True):
+        if repo_id in known_repo_ids:
+            continue
+        is_embed = "bge" in repo_id.lower() or "embed" in repo_id.lower()
+        dl_info = active_downloads.get(repo_id)
+        other_models.append({
+            "repo_id": repo_id,
+            "resolved_repo_id": repo_id,
+            "name": repo_id.split("/")[-1],
+            "est_size": "",
+            "description": "RAG / 記憶向量嵌入模型（刪除後下次啟動會自動重新下載）" if is_embed else "本機 HuggingFace 快取中的自訂模型",
+            "badges": [{"label": "Embedding", "variant": "fast"}] if is_embed else [],
+            "recommended_role": "embedding" if is_embed else "chat",
+            "downloaded": True,
+            "size_bytes": info["size_bytes"],
+            "in_use_as": ["embedding"] if is_embed else active_roles_map.get(repo_id, []),
+            "downloading": dl_info is not None,
+            "download_job_id": dl_info["job_id"] if dl_info else None,
+            "download_progress": dl_info["progress"] if dl_info else 0,
+        })
+
+    if other_models:
+        families_out.append({
+            "id": "local_other",
+            "name": "本機已快取的其他模型",
+            "icon": "fa-solid fa-hard-drive",
+            "description": "已下載於本機 HuggingFace 快取中的自訂模型或 Embedding 模型，可檢視佔用空間或刪除釋放硬碟。",
+            "badges": [{"label": "Local Cache", "variant": "fast"}],
+            "total_models": len(other_models),
+            "downloaded_count": len(other_models),
+            "models": other_models,
+        })
+
+    return JSONResponse({
+        "families": families_out,
+        "total_cache_bytes": total_cache_bytes,
+        "active_downloads": active_downloads,
+    })
+
+
+@app.post("/api/models/download")
+async def start_model_download(payload: ModelRepoPayload):
+    """啟動背景模型下載任務"""
+    try:
+        raw_id = _validate_hf_repo_id(payload.repo_id)
+    except ValueError as e:
+        return JSONResponse({"success": False, "error": str(e)}, status_code=400)
+
+    target_repo_id = _resolve_repo_for_current_backend(raw_id)
+
+    with MODEL_DOWNLOAD_LOCK:
+        for existing_id, job in MODEL_DOWNLOAD_JOBS.items():
+            if job.get("repo_id") == target_repo_id and job.get("status") == "downloading":
+                return JSONResponse({
+                    "success": True,
+                    "job_id": existing_id,
+                    "repo_id": target_repo_id,
+                    "already_running": True,
+                })
+
+        job_id = str(uuid.uuid4())
+        MODEL_DOWNLOAD_JOBS[job_id] = {
+            "job_id": job_id,
+            "repo_id": target_repo_id,
+            "raw_repo_id": raw_id,
+            "status": "downloading",
+            "progress": 0,
+            "downloaded_bytes": 0,
+            "total_bytes": 0,
+            "message": f"準備下載 {target_repo_id}...",
+            "error": None,
+        }
+
+    threading.Thread(
+        target=_run_model_download_job,
+        args=(job_id, target_repo_id),
+        daemon=True,
+    ).start()
+
+    return JSONResponse({
+        "success": True,
+        "job_id": job_id,
+        "repo_id": target_repo_id,
+    })
+
+
+@app.get("/api/models/download/{job_id}")
+async def get_model_download_status(job_id: str):
+    """查詢模型下載進度"""
+    with MODEL_DOWNLOAD_LOCK:
+        job = MODEL_DOWNLOAD_JOBS.get(job_id)
+        if not job:
+            return JSONResponse({"status": "not_found"}, status_code=404)
+        return JSONResponse(job.copy())
+
+
+@app.post("/api/models/delete")
+async def delete_cached_model(payload: ModelRepoPayload):
+    """從本機 HuggingFace 快取安全刪除指定模型"""
+    try:
+        raw_id = _validate_hf_repo_id(payload.repo_id)
+    except ValueError as e:
+        return JSONResponse({"success": False, "error": str(e)}, status_code=400)
+
+    resolved_id = _resolve_repo_for_current_backend(raw_id)
+    candidates = {raw_id, resolved_id}
+
+    # 若該模型正載入在記憶體中，避免直接刪除快取造成推論崩潰
+    loaded_ids = set()
+    for inst in (_chat_model, _memory_model):
+        if inst is not None and not getattr(inst, "_unloaded", False):
+            m_path = getattr(inst, "model_name_or_path", "")
+            if m_path:
+                loaded_ids.add(m_path)
+                loaded_ids.add(_resolve_repo_for_current_backend(m_path))
+
+    if candidates & loaded_ids:
+        return JSONResponse(
+            {
+                "success": False,
+                "error": "此模型目前正載入使用中，請先切換至其他模型再刪除。",
+            },
+            status_code=409,
+        )
+
+    def _delete() -> Tuple[bool, int, str]:
+        try:
+            from huggingface_hub import scan_cache_dir
+        except ImportError:
+            return False, 0, "缺少 huggingface_hub 套件"
+
+        try:
+            cache_info = scan_cache_dir()
+        except Exception as e:
+            return False, 0, f"無法讀取 HuggingFace 快取: {e}"
+
+        hashes_to_delete: List[str] = []
+        freed_bytes = 0
+        for repo in cache_info.repos:
+            if getattr(repo, "repo_type", None) == "model" and repo.repo_id in candidates:
+                freed_bytes += int(getattr(repo, "size_on_disk", 0) or 0)
+                for rev in getattr(repo, "revisions", []):
+                    if getattr(rev, "commit_hash", None):
+                        hashes_to_delete.append(rev.commit_hash)
+
+        if not hashes_to_delete:
+            return False, 0, "本機快取中找不到此模型"
+
+        strategy = cache_info.delete_revisions(*hashes_to_delete)
+        strategy.execute()
+        return True, freed_bytes, f"已刪除模型快取：{raw_id}"
+
+    ok, freed_bytes, msg = await _to_thread(_delete)
+    if not ok:
+        return JSONResponse({"success": False, "error": msg}, status_code=404)
+
+    logger.info(f"[ModelManager] 🗑️ {msg} (釋放 {freed_bytes / (1024 ** 3):.2f} GB)")
+    return JSONResponse({
+        "success": True,
+        "freed_bytes": freed_bytes,
+        "message": msg,
+    })
