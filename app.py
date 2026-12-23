@@ -1220,9 +1220,9 @@ async def _prepare_chat_turn(
             active_files=payload.active_files,
         )
 
-    async def _run_memory_retrieval() -> str:
+    async def _run_memory_retrieval() -> Dict[str, List[Dict[str, Any]]]:
         if is_temporary:
-            return ""
+            return {"core": [], "recalled": []}
         return await _to_thread(
             memory_sys.retrieve_memories,
             user_id,
