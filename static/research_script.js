@@ -4422,7 +4422,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       vision: 'fa-solid fa-eye',
       recommended: 'fa-solid fa-circle-check',
       best: 'fa-solid fa-crown',
-      new: 'fa-solid fa-sparkles',
+      new: 'fa-solid fa-wand-magic-sparkles',
       fast: 'fa-solid fa-bolt'
     };
 
