@@ -2019,7 +2019,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
         "id": "qwen3",
         "name": "Qwen 3",
         "icon": "fa-solid fa-microchip",
-        "description": "繁體中文與程式碼能力突出的開源思考模型家族，支援切換思考模式。",
+        "description": "中文與程式碼能力突出的開源思考模型家族，支援切換思考模式。",
         "badges": [
             {"label": "Thinking", "variant": "thinking"},
             {"label": "Fast", "variant": "fast"},
