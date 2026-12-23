@@ -4258,8 +4258,6 @@ function updateChatModelBadge(modelName, syncVision = true) {
     const dropdownMenu = document.getElementById('modelDropdownMenu');
     const optionsList = document.getElementById('modelOptionsList');
     const manageShortcutBtn = document.getElementById('quickManageModelsBtn');
-    const customInput = document.getElementById('customModelQuickInput');
-    const applyCustomBtn = document.getElementById('applyCustomModelBtn');
 
     if (!selectorBtn || !dropdownMenu || selectorBtn.dataset.bound === 'true') return;
     selectorBtn.dataset.bound = 'true';
@@ -4389,19 +4387,6 @@ function updateChatModelBadge(modelName, syncVision = true) {
         selectNewModel(option.dataset.model);
       });
     });
-
-    if (applyCustomBtn && customInput) {
-      const handleCustomApply = (e) => {
-        if (e) e.stopPropagation();
-        const val = customInput.value.trim();
-        if (val) {
-          selectNewModel(val);
-          customInput.value = '';
-        }
-      };
-      applyCustomBtn.addEventListener('click', handleCustomApply);
-      bindEnterWithIME(customInput, handleCustomApply, false);
-    }
 
     refreshQuickModelList();
   }
