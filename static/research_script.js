@@ -16,6 +16,7 @@ const AppState = {
   isResearching: false,
   isChatting: false,
   supportsVision: false,
+  supportsThinking: false,
   currentModel: DEFAULT_CHAT_MODEL,
 
   isBusy() {
@@ -35,6 +36,12 @@ function guessModelSupportsVision(modelId = '') {
   if (!modelId) return false;
   if (/gemma[-_]?3[-_]?1b/i.test(modelId)) return false;
   return /(gemma[-_]?3[-_]?(4b|12b|27b)|gemma[-_]?3n|gemma[-_]?4|qwen[\d.]*[-_]?vl|llama[-_]?3\.2[-_]?(11b|90b)[-_]?vision|llava|pixtral|paligemma|minicpm[-_]?v|internvl|smolvlm|moondream|[-_]vl\b|vision)/i.test(modelId);
+}
+
+// 前端預判模型思考模式能力（與後端 mlx_engine.py 規則對齊）
+function guessModelSupportsThinking(modelId = '') {
+  if (!modelId) return false;
+  return /(gemma[-_]?4|qwen[-_]?3|deepseek[-_]?r1|\bqwq\b|thinking|reasoning)/i.test(modelId);
 }
 
 // 統一更新當前模型的視覺辨識權限與 UI 狀態
@@ -69,6 +76,28 @@ function updateVisionCapability(modelName, serverVisionFlag = null) {
   }
 }
 window.updateVisionCapability = updateVisionCapability;
+
+// 切換至不支援 Thinking 的模型時，暫時隱藏 Thinking 選項並收合彈窗
+function updateThinkingCapability(modelName, serverThinkingFlag = null) {
+  const supported = typeof serverThinkingFlag === 'boolean'
+    ? serverThinkingFlag
+    : guessModelSupportsThinking(modelName);
+
+  AppState.supportsThinking = supported;
+
+  const wrapper = document.querySelector('.thinking-level-wrapper');
+  const btn = document.getElementById('thinkingLevelBtn');
+  const popover = document.getElementById('thinkingLevelPopover');
+
+  if (wrapper) {
+    wrapper.classList.toggle('hidden', !supported);
+  }
+  if (!supported) {
+    popover?.classList.add('hidden');
+    btn?.classList.remove('active');
+  }
+}
+window.updateThinkingCapability = updateThinkingCapability;
 
 // 全螢幕圖片檢視燈箱
 function openImageLightbox(src) {
@@ -795,6 +824,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
   if (syncVision && modelName) {
     updateVisionCapability(modelName);
+    updateThinkingCapability(modelName);
   }
 }
 
@@ -4029,6 +4059,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
               validSettings.smallLLM,
               typeof serverSettings.visionSupported === 'boolean' ? serverSettings.visionSupported : null
             );
+            updateThinkingCapability(
+              validSettings.smallLLM,
+              typeof serverSettings.thinkingSupported === 'boolean' ? serverSettings.thinkingSupported : null
+            );
           }
           return validSettings;
         }
@@ -4041,13 +4075,19 @@ function updateChatModelBadge(modelName, syncVision = true) {
       const saved = localStorage.getItem(SETTINGS_KEY);
       if (saved) {
         const parsed = { ...defaultSettings, ...JSON.parse(saved) };
-        if (syncVision) updateVisionCapability(parsed.smallLLM);
+        if (syncVision) {
+          updateVisionCapability(parsed.smallLLM);
+          updateThinkingCapability(parsed.smallLLM);
+        }
         return parsed;
       }
     } catch (e) {
       console.warn('localStorage 解析失敗:', e);
     }
-    if (syncVision) updateVisionCapability(defaultSettings.smallLLM);
+    if (syncVision) {
+      updateVisionCapability(defaultSettings.smallLLM);
+      updateThinkingCapability(defaultSettings.smallLLM);
+    }
     return { ...defaultSettings };
   }
 
@@ -4070,6 +4110,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
         updateVisionCapability(
           settings.smallLLM,
           typeof data.visionSupported === 'boolean' ? data.visionSupported : null
+        );
+        updateThinkingCapability(
+          settings.smallLLM,
+          typeof data.thinkingSupported === 'boolean' ? data.thinkingSupported : null
         );
       }
       return res.ok;

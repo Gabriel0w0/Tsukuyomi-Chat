@@ -211,6 +211,19 @@ def check_model_supports_vision(model_id: Optional[str]) -> bool:
     return _is_multimodal_model_id(resolved)
 
 
+_THINKING_MODEL_PAT = re.compile(
+    r"(gemma[-_]?4|qwen[-_]?3|deepseek[-_]?r1|\bqwq\b|thinking|reasoning)",
+    re.IGNORECASE,
+)
+
+
+def check_model_supports_thinking(model_id: Optional[str]) -> bool:
+    """判定指定模型是否支援 Thinking / CoT 切換模式"""
+    if not model_id:
+        return False
+    return bool(_THINKING_MODEL_PAT.search(str(model_id)))
+
+
 def decode_base64_images(
     images_b64: Optional[List[str]], max_side: int = 1024
 ) -> List[Image.Image]:
@@ -513,9 +526,8 @@ class MLXChatModel:
         self.supports_vision = False
 
     def _wants_thinking_mode(self) -> bool:
-        """Gemma 4 系列需要明確開啟 enable_thinking 才會輸出 CoT"""
-        name = f"{self.model_name_or_path} {self.actual_model_id}".lower()
-        return "gemma-4" in name or "gemma_4" in name
+        """Gemma 4 / Qwen 3 等支援 CoT 的模型需要明確傳遞 enable_thinking 參數"""
+        return check_model_supports_thinking(f"{self.model_name_or_path} {self.actual_model_id}")
 
     def _resolve_thinking_flag(self, enable_thinking: Optional[bool]) -> Optional[bool]:
         """非 CoT 模型回傳 None（不傳參數）；CoT 模型預設 True，並接受外部覆寫 True/False"""

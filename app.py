@@ -49,6 +49,7 @@ from mlx_engine import (
     get_shared_llm,
     get_memory_llm,
     check_model_supports_vision,
+    check_model_supports_thinking,
 )
 
 from memory_manager import MemorySystemManager
@@ -1814,10 +1815,12 @@ async def research_api_legacy(req: Request, payload: ResearchPayload):
 async def get_settings(request: Request):
     user_id = ensure_user_id_in_session(request.session)
     settings_dict = await fetch_user_settings_dict(user_id)
+    target_small = settings_dict.get("smallLLM", CHAT_MODEL)
     settings_dict["visionSupported"] = await _to_thread(
         check_model_supports_vision,
-        settings_dict.get("smallLLM", CHAT_MODEL),
+        target_small,
     )
+    settings_dict["thinkingSupported"] = check_model_supports_thinking(target_small)
     return JSONResponse(settings_dict)
 
 
@@ -1911,10 +1914,12 @@ async def save_settings(request: Request, settings_data: SettingsUpdateRequest):
         check_model_supports_vision,
         resolved_model_id,
     )
+    thinking_supported = check_model_supports_thinking(resolved_model_id)
     return JSONResponse({
         "success": True,
         "message": "設定已儲存",
         "visionSupported": vision_supported,
+        "thinkingSupported": thinking_supported,
     })
 
 

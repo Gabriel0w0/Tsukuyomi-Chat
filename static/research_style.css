@@ -5126,3 +5126,7 @@ body.light-theme .model-vision-pill.is-thinking {
   color: var(--text-tertiary);
   font-size: 0.76rem;
 }
+
+.thinking-level-wrapper.hidden {
+  display: none;
+}
