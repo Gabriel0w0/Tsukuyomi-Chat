@@ -1351,41 +1351,62 @@ async def _prepare_chat_turn(
     search_context, search_sources, search_warning = web_res
     local_rag_context, local_rag_sources = rag_res
 
+    is_override_persona = bool(project["override_persona"]) if project else False
     system_prompt = await generate_system_prompt(
         memory_scope_id,
         user_message=raw_user_message,
         user_data=user_data,
         retrieved_memories=retrieved_memories,
         project_instructions=project["instructions"] if project else "",
-        override_persona=bool(project["override_persona"]) if project else False,
+        override_persona=is_override_persona,
     )
 
     # 長期記憶已於 System Prompt 分層注入，此處不再重複複製全文以節省 Context Token
     context_blocks = []
     if local_rag_context:
-        context_blocks.append(
-            f"[Local Knowledge Base Retrieval (Precise Line Numbers / Paper Page References)]\n"
-            f"{local_rag_context}\n\n"
-            "[Retrieval Response Guidelines]\n"
-            "1. Accurately cite the retrieved 【File Name】, 【Line Numbers (Lines X-Y)】, or 【Paper Page Numbers (Page P)】 along with relevant formulas/code when performing code reviews or academic analysis.\n"
-            "2. If the Master's question relates to their personal profile or preferences, prioritize the remembered profile in your system instructions alongside the retrieved files.\n"
-            "3. Respond in natural Traditional Chinese (繁體中文-臺灣) while strictly maintaining Tsukuyomi's slightly tsundere, cute, yet professional maid tone.\n"
-            "4. Your response MUST strictly begin with an [emotion:tag]!"
-        )
+        if is_override_persona:
+            context_blocks.append(
+                f"[Local Knowledge Base Retrieval (Precise Line Numbers / Paper Page References)]\n"
+                f"{local_rag_context}\n\n"
+                "[Retrieval Response Guidelines]\n"
+                "1. Accurately cite the retrieved 【File Name】, 【Line Numbers (Lines X-Y)】, or 【Paper Page Numbers (Page P)】 along with relevant formulas/code when performing code reviews or academic analysis.\n"
+                "2. Answer strictly based on the retrieved evidence and [Project Instructions] in clear, objective Traditional Chinese (繁體中文-臺灣).\n"
+                "3. Do NOT use any roleplay, maid persona, tsundere tone, or [emotion:tag] prefixes."
+            )
+        else:
+            context_blocks.append(
+                f"[Local Knowledge Base Retrieval (Precise Line Numbers / Paper Page References)]\n"
+                f"{local_rag_context}\n\n"
+                "[Retrieval Response Guidelines]\n"
+                "1. Accurately cite the retrieved 【File Name】, 【Line Numbers (Lines X-Y)】, or 【Paper Page Numbers (Page P)】 along with relevant formulas/code when performing code reviews or academic analysis.\n"
+                "2. If the Master's question relates to their personal profile or preferences, prioritize the remembered profile in your system instructions alongside the retrieved files.\n"
+                "3. Respond in natural Traditional Chinese (繁體中文-臺灣) while strictly maintaining Tsukuyomi's slightly tsundere, cute, yet professional maid tone.\n"
+                "4. Your response MUST strictly begin with an [emotion:tag]!"
+            )
 
     if search_context:
-        context_blocks.append(
-            f"[Real-time Web Search Results]\n"
-            f"{search_context}\n\n"
-            "[Web Search Response Guidelines]\n"
-            "1. Combine the [Real-time Web Search Results] above with your remembered knowledge of the Master in your system instructions to answer in natural Traditional Chinese (繁體中文-臺灣).\n"
-            "2. IMPORTANT: If the Master is asking about their own personal facts/preferences, prioritize your remembered profile over generic web search results!\n"
-            "3. Strictly maintain Tsukuyomi's maid persona and ensure your response starts immediately with the [emotion:tag] format!"
-        )
+        if is_override_persona:
+            context_blocks.append(
+                f"[Real-time Web Search Results]\n"
+                f"{search_context}\n\n"
+                "[Web Search Response Guidelines]\n"
+                "1. Synthesize the [Real-time Web Search Results] above objectively and accurately in fluent Traditional Chinese (繁體中文-臺灣).\n"
+                "2. Follow all [Project Instructions] strictly. Do NOT use any roleplay, maid persona, or [emotion:tag] prefixes."
+            )
+        else:
+            context_blocks.append(
+                f"[Real-time Web Search Results]\n"
+                f"{search_context}\n\n"
+                "[Web Search Response Guidelines]\n"
+                "1. Combine the [Real-time Web Search Results] above with your remembered knowledge of the Master in your system instructions to answer in natural Traditional Chinese (繁體中文-臺灣).\n"
+                "2. IMPORTANT: If the Master is asking about their own personal facts/preferences, prioritize your remembered profile over generic web search results!\n"
+                "3. Strictly maintain Tsukuyomi's maid persona and ensure your response starts immediately with the [emotion:tag] format!"
+            )
 
     if context_blocks:
         joined_ctx = "\n\n".join(context_blocks)
-        llm_user_input = f"{joined_ctx}\n\n[Master's Question]\n{user_message}"
+        q_label = "[User's Question]" if is_override_persona else "[Master's Question]"
+        llm_user_input = f"{joined_ctx}\n\n{q_label}\n{user_message}"
     else:
         llm_user_input = user_message
 
