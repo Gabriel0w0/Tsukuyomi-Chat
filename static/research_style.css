@@ -5365,11 +5365,14 @@ body.light-theme .topnav .temp-chat-btn.active {
   flex-shrink: 0;
 }
 
+#chat-messages.hidden,
+#chat-input-area.hidden,
 .project-chat-banner.hidden,
 .project-overview-panel.hidden,
 .project-sub-card.hidden,
+.project-instructions-preview.hidden,
 .project-instructions-editor.hidden {
-  display: none;
+  display: none !important;
 }
 
 .project-banner-back {

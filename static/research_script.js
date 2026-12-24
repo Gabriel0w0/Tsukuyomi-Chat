@@ -2181,6 +2181,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
 
     sendMessage() {
+      if (window.app?.projects?.isOverviewOpen) {
+        return;
+      }
       if (AppState.isBusy()) {
         showToast(`${AppState.getBusyReason()}，請稍候喔～`, 'warning');
         return;
