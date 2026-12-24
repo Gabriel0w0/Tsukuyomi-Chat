@@ -2562,7 +2562,7 @@ async def delete_cached_model(payload: ModelRepoPayload):
 
     # 若該模型正載入在記憶體中，避免直接刪除快取造成推論崩潰
     loaded_ids = set()
-    for inst in (_chat_model, _memory_model):
+    for inst in (chat_model, memory_model):
         if inst is not None and not getattr(inst, "_unloaded", False):
             m_path = getattr(inst, "model_name_or_path", "")
             if m_path:
