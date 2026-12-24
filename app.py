@@ -2805,12 +2805,12 @@ async def upload_project_files(req: Request, project_id: str, files: List[Upload
     rag_mgr = await _to_thread(LocalFileRAGManager.get_instance)
     results = []
     for file in files:
-        content = await _read_upload_with_limit(file, MAX_UPLOAD_FILE_BYTES)
+        content = await _read_upload_with_limit(file, MAX_UPLOAD_BYTES)
         if content is None:
             results.append({
                 "success": False,
                 "filename": file.filename,
-                "error": f"檔案超過上限 ({MAX_UPLOAD_FILE_BYTES // (1024 * 1024)} MB)",
+                "error": f"檔案超過上限 ({MAX_UPLOAD_BYTES // (1024 * 1024)} MB)",
             })
             continue
         res = await _to_thread(rag_mgr.ingest_file, scope_id, file.filename, content)
