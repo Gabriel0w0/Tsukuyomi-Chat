@@ -1526,6 +1526,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
       const items = Object.keys(this.data).map(title => {
         const room = this.data[title] || {};
+        if (!lowerQuery && room.projectId) {
+          return { title, matched: false };
+        }
         const messages = room.messages || [];
         let titleMatched = !lowerQuery || title.toLowerCase().includes(lowerQuery);
         let matchedMsgIndex = null;
@@ -1670,7 +1673,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
       if (nextState) {
         await window.switchMainView?.('chat');
-        document.querySelectorAll('.chat-item').forEach(el => el.classList.remove('active'));
+        window.app?.projects?.closeOverview?.();
+        window.app?.projects?.syncProjectBannerForRoom?.(null);
+        document.querySelectorAll('.chat-item, .project-list-item').forEach(el => el.classList.remove('active'));
         this.renderMessages();
         this.chatInput?.focus();
       } else {
@@ -1678,6 +1683,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
           const titleEl = el.querySelector('.chat-title');
           el.classList.toggle('active', titleEl?.textContent === this.currentRoom);
         });
+        window.app?.projects?.syncProjectBannerForRoom?.(this.data[this.currentRoom] || null);
         this.renderMessages();
       }
     }
@@ -1694,12 +1700,15 @@ function updateChatModelBadge(modelName, syncVision = true) {
         this.tempMessages = [];
         this._syncTempChatUi();
       }
+      window.app?.projects?.closeOverview?.();
       this.currentRoom = roomTitle;
       this.pendingHighlightMsgIndex = typeof highlightMsgIndex === 'number' ? highlightMsgIndex : null;
+      const roomObj = this.data[roomTitle] || null;
       document.querySelectorAll('.chat-item').forEach(el => {
         const titleEl = el.querySelector('.chat-title');
         el.classList.toggle('active', titleEl?.textContent === roomTitle);
       });
+      window.app?.projects?.syncProjectBannerForRoom?.(roomObj);
       this.renderMessages();
     }
 
@@ -1896,16 +1905,19 @@ function updateChatModelBadge(modelName, syncVision = true) {
       const messages = this.data[this.currentRoom].messages;
       if (!Array.isArray(messages) || msgIndex < 0 || msgIndex >= messages.length) return;
 
+      const sourceRoom = this.data[this.currentRoom];
       const branchedMessages = JSON.parse(JSON.stringify(messages.slice(0, msgIndex + 1)));
       const newRoomTitle = this._generateBranchRoomTitle(this.currentRoom);
 
       this.data[newRoomTitle] = {
         messages: branchedMessages,
         pinned: false,
-        needsHistorySync: true
+        needsHistorySync: true,
+        ...(sourceRoom?.projectId ? { projectId: sourceRoom.projectId } : {})
       };
       this.saveData();
       this.renderSidebar();
+      window.app?.projects?.renderSidebarProjects?.();
       this.selectRoom(newRoomTitle);
       showToast(`已從第 ${msgIndex + 1} 則訊息建立分支「${newRoomTitle}」`, 'success', 2600);
     }
@@ -2546,16 +2558,19 @@ function updateChatModelBadge(modelName, syncVision = true) {
           ? fileMgr.getActiveFiles()
           : (fileMgr?.files?.map(f => f.name) || []);
 
+        const roomProjectId = !isTemporary ? (this.data[targetRoom]?.projectId || null) : null;
+
         const requestBody = {
           message: message,
           images: images,
           room_id: isTemporary ? '__temporary__' : targetRoom,
           use_search: this.useWebSearch,
-          use_local_rag: activeFiles.length > 0,
+          use_local_rag: roomProjectId ? true : activeFiles.length > 0,
           active_files: activeFiles,
           regenerate: isRegenerate,
           thinking_level: this.thinkingLevel,
-          temporary: isTemporary
+          temporary: isTemporary,
+          project_id: roomProjectId
         };
         if (Array.isArray(historyOverride)) {
           requestBody.history_override = historyOverride;
@@ -2723,9 +2738,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
 
     selectFirstRoom() {
-      const rooms = Object.keys(this.data);
-      if (rooms.length > 0) {
-        this.selectRoom(rooms[0]);
+      const normalRooms = Object.keys(this.data).filter(title => !this.data[title]?.projectId);
+      if (normalRooms.length > 0) {
+        this.selectRoom(normalRooms[0]);
       } else {
         const defaultRoom = '日常閒聊';
         this.data[defaultRoom] = {
@@ -4171,10 +4186,678 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
   }
 
+  // ========== 專案空間管理器 (Projects) ==========
+  class ProjectManager {
+    constructor(chatManager) {
+      this.chatManager = chatManager;
+      this.projects = [];
+      this.activeProjectId = null;
+      this.isOverviewOpen = false;
+      this.projectFiles = [];
+
+      // Sidebar elements
+      this.newProjectBtn = document.getElementById('newProjectBtn');
+      this.projectListEl = document.getElementById('projectList');
+
+      // Banner & Overview elements
+      this.chatMessagesEl = document.getElementById('chat-messages');
+      this.chatInputAreaEl = document.getElementById('chat-input-area');
+      this.bannerEl = document.getElementById('projectChatBanner');
+      this.backToOverviewBtn = document.getElementById('backToProjectOverviewBtn');
+      this.bannerNameEl = document.getElementById('projectBannerName');
+      this.bannerTagsEl = document.getElementById('projectBannerTags');
+
+      this.overviewPanelEl = document.getElementById('projectOverviewPanel');
+      this.overviewNameEl = document.getElementById('projectOverviewName');
+      this.renameProjectBtn = document.getElementById('renameProjectBtn');
+      this.deleteProjectBtn = document.getElementById('deleteProjectBtn');
+
+      this.filesCardBtn = document.getElementById('projectFilesCardBtn');
+      this.fileCountLabelEl = document.getElementById('projectFileCountLabel');
+      this.instructionsCardBtn = document.getElementById('projectInstructionsCardBtn');
+      this.instructionsStatusLabelEl = document.getElementById('projectInstructionsStatusLabel');
+
+      this.filesDrawerEl = document.getElementById('projectFilesDrawer');
+      this.fileUploadInput = document.getElementById('projectFileUploadInput');
+      this.filesListEl = document.getElementById('projectFilesList');
+
+      this.editInstructionsBtn = document.getElementById('editProjectInstructionsBtn');
+      this.instructionsPreviewEl = document.getElementById('projectInstructionsPreview');
+      this.instructionsEditorEl = document.getElementById('projectInstructionsEditor');
+      this.instructionsTextarea = document.getElementById('projectInstructionsTextarea');
+      this.overridePersonaCheck = document.getElementById('projectOverridePersonaCheck');
+      this.cancelInstructionsBtn = document.getElementById('cancelProjectInstructionsBtn');
+      this.saveInstructionsBtn = document.getElementById('saveProjectInstructionsBtn');
+
+      this.toggleMemoryScopeBtn = document.getElementById('toggleProjectMemoryScopeBtn');
+      this.projectRoomsListEl = document.getElementById('projectRoomsList');
+      this.newChatInput = document.getElementById('projectNewChatInput');
+      this.newChatSendBtn = document.getElementById('projectNewChatSendBtn');
+
+      this.initEvents();
+      this.loadProjects();
+    }
+
+    initEvents() {
+      this.newProjectBtn?.addEventListener('click', () => this.createProject());
+      this.backToOverviewBtn?.addEventListener('click', () => {
+        const currentRoomObj = this.chatManager?.data?.[this.chatManager.currentRoom];
+        const pid = currentRoomObj?.projectId || this.activeProjectId;
+        if (pid) this.openProjectOverview(pid);
+      });
+
+      this.renameProjectBtn?.addEventListener('click', () => this.renameActiveProject());
+      this.deleteProjectBtn?.addEventListener('click', () => this.deleteActiveProject());
+
+      this.filesCardBtn?.addEventListener('click', () => {
+        if (!this.filesDrawerEl) return;
+        const willOpen = this.filesDrawerEl.classList.contains('hidden');
+        this.filesDrawerEl.classList.toggle('hidden', !willOpen);
+        if (willOpen && this.activeProjectId) {
+          this.loadProjectFiles(this.activeProjectId);
+        }
+      });
+
+      this.fileUploadInput?.addEventListener('change', (e) => {
+        const files = Array.from(e.target.files || []);
+        e.target.value = '';
+        if (files.length > 0) this.uploadProjectFiles(files);
+      });
+
+      this.instructionsCardBtn?.addEventListener('click', () => this.openInstructionsEditor());
+      this.editInstructionsBtn?.addEventListener('click', () => this.openInstructionsEditor());
+      this.cancelInstructionsBtn?.addEventListener('click', () => this.closeInstructionsEditor());
+      this.saveInstructionsBtn?.addEventListener('click', () => this.saveInstructions());
+
+      this.toggleMemoryScopeBtn?.addEventListener('click', () => this.toggleMemoryScope());
+
+      this.newChatSendBtn?.addEventListener('click', () => this.startNewChatInProject());
+      bindEnterWithIME(this.newChatInput, () => this.startNewChatInProject());
+    }
+
+    getProjectById(projectId) {
+      if (!projectId) return null;
+      return this.projects.find(p => p.id === projectId) || null;
+    }
+
+    getProjectRoomTitles(projectId) {
+      const data = this.chatManager?.data || {};
+      return Object.keys(data).filter(title => data[title]?.projectId === projectId);
+    }
+
+    async loadProjects() {
+      try {
+        const res = await fetch('/api/projects');
+        if (!res.ok) return;
+        const payload = await res.json();
+        this.projects = Array.isArray(payload.projects) ? payload.projects : [];
+        this.renderSidebarProjects();
+
+        if (this.isOverviewOpen && this.activeProjectId) {
+          if (this.getProjectById(this.activeProjectId)) {
+            this.renderOverview();
+          } else {
+            this.closeOverview();
+          }
+        } else {
+          const currentRoomObj = this.chatManager?.data?.[this.chatManager.currentRoom] || null;
+          this.syncProjectBannerForRoom(currentRoomObj);
+        }
+      } catch (err) {
+        console.error('載入專案列表失敗:', err);
+      }
+    }
+
+    renderSidebarProjects() {
+      if (!this.projectListEl) return;
+      this.projectListEl.innerHTML = '';
+
+      if (this.projects.length === 0) {
+        const empty = document.createElement('li');
+        empty.className = 'project-list-empty';
+        empty.textContent = '尚無專案，點擊 + 建立';
+        this.projectListEl.appendChild(empty);
+        return;
+      }
+
+      const activeRoomProjectId =
+        !this.isOverviewOpen && !this.chatManager?.isTemporaryChat
+          ? this.chatManager?.data?.[this.chatManager.currentRoom]?.projectId
+          : null;
+
+      this.projects.forEach(project => {
+        const li = document.createElement('li');
+        const isActive =
+          (this.isOverviewOpen && this.activeProjectId === project.id) ||
+          activeRoomProjectId === project.id;
+        li.className = 'project-list-item' + (isActive ? ' active' : '');
+        li.dataset.projectId = project.id;
+
+        const left = document.createElement('div');
+        left.className = 'project-list-item-left';
+
+        const icon = document.createElement('i');
+        icon.className = 'fa-regular fa-folder';
+
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'project-list-item-name';
+        nameSpan.textContent = project.name;
+        nameSpan.title = project.name;
+
+        left.append(icon, nameSpan);
+
+        const roomCount = this.getProjectRoomTitles(project.id).length;
+        const meta = document.createElement('span');
+        meta.className = 'project-list-item-meta';
+        meta.textContent = roomCount > 0 ? `${roomCount}` : '';
+
+        li.append(left, meta);
+        li.addEventListener('click', () => this.openProjectOverview(project.id));
+        this.projectListEl.appendChild(li);
+      });
+    }
+
+    async createProject() {
+      if (AppState.isBusy()) {
+        showToast(`${AppState.getBusyReason()}，請稍候再建立專案喔～`, 'warning');
+        return;
+      }
+      const name = await showCustomPrompt({
+        title: '新增專案空間',
+        message: '為這個專案取個名稱（將擁有獨立參考文件、專案指令與記憶隔離）',
+        defaultValue: '',
+        placeholder: '例如：ML 實驗分析、碩士論文研究...'
+      });
+      if (!name || !name.trim()) return;
+
+      try {
+        const res = await fetch('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: name.trim(), memory_scope: 'project' })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.project) {
+          throw new Error(data.detail || '建立專案失敗');
+        }
+        this.projects.unshift(data.project);
+        this.renderSidebarProjects();
+        await this.openProjectOverview(data.project.id);
+        showToast(`已建立專案「${data.project.name}」`, 'success');
+      } catch (err) {
+        showToast(err.message || '建立專案失敗', 'error');
+      }
+    }
+
+    async openProjectOverview(projectId) {
+      if (AppState.isBusy()) {
+        showToast(`${AppState.getBusyReason()}，請稍候再切換專案喔～`, 'warning');
+        return;
+      }
+      const project = this.getProjectById(projectId);
+      if (!project) return;
+
+      this.chatManager?.stopActiveTypeWriter?.();
+      if (this.chatManager?.isTemporaryChat) {
+        this.chatManager.isTemporaryChat = false;
+        this.chatManager.tempMessages = [];
+        this.chatManager._syncTempChatUi?.();
+      }
+
+      await window.switchMainView?.('chat');
+
+      this.activeProjectId = projectId;
+      this.isOverviewOpen = true;
+
+      this.chatMessagesEl?.classList.add('hidden');
+      this.chatInputAreaEl?.classList.add('hidden');
+      this.bannerEl?.classList.add('hidden');
+      this.overviewPanelEl?.classList.remove('hidden');
+      this.filesDrawerEl?.classList.add('hidden');
+      this.closeInstructionsEditor();
+
+      document.querySelectorAll('.chat-item').forEach(el => el.classList.remove('active'));
+      this.renderSidebarProjects();
+      this.renderOverview();
+      await this.loadProjectFiles(projectId);
+    }
+
+    closeOverview() {
+      this.isOverviewOpen = false;
+      this.overviewPanelEl?.classList.add('hidden');
+      this.chatMessagesEl?.classList.remove('hidden');
+      this.chatInputAreaEl?.classList.remove('hidden');
+    }
+
+    renderOverview() {
+      const project = this.getProjectById(this.activeProjectId);
+      if (!project) return;
+
+      if (this.overviewNameEl) this.overviewNameEl.textContent = project.name;
+      if (this.fileCountLabelEl) {
+        const count = Number(project.file_count || 0);
+        this.fileCountLabelEl.textContent = `${count} 份文件`;
+      }
+
+      const hasInstr = Boolean((project.instructions || '').trim());
+      if (this.instructionsStatusLabelEl) {
+        if (hasInstr && project.override_persona) {
+          this.instructionsStatusLabelEl.textContent = '已設定・純專業模式';
+        } else if (hasInstr) {
+          this.instructionsStatusLabelEl.textContent = '已設定';
+        } else {
+          this.instructionsStatusLabelEl.textContent = '未設定';
+        }
+      }
+
+      if (this.instructionsPreviewEl) {
+        this.instructionsPreviewEl.textContent = hasInstr
+          ? project.instructions
+          : '尚未設定專案指令，點擊「編輯」為此專案自訂回覆風格或研究規範。';
+      }
+
+      if (this.toggleMemoryScopeBtn) {
+        this.toggleMemoryScopeBtn.textContent =
+          project.memory_scope === 'global' ? '共用全域記憶' : '僅限此專案';
+      }
+
+      this.renderProjectRooms(project.id);
+    }
+
+    renderProjectRooms(projectId) {
+      if (!this.projectRoomsListEl) return;
+      this.projectRoomsListEl.innerHTML = '';
+
+      const roomTitles = this.getProjectRoomTitles(projectId);
+      if (roomTitles.length === 0) {
+        const empty = document.createElement('li');
+        empty.className = 'project-list-empty';
+        empty.textContent = '此專案還沒有對話，在下方輸入問題即可開始新對話。';
+        this.projectRoomsListEl.appendChild(empty);
+        return;
+      }
+
+      roomTitles.forEach(title => {
+        const li = document.createElement('li');
+        li.className = 'project-room-row';
+
+        const left = document.createElement('div');
+        left.className = 'project-room-row-left';
+
+        const icon = document.createElement('i');
+        icon.className = 'fa-regular fa-message';
+
+        const titleSpan = document.createElement('span');
+        titleSpan.textContent = title;
+        titleSpan.style.overflow = 'hidden';
+        titleSpan.style.textOverflow = 'ellipsis';
+        titleSpan.style.whiteSpace = 'nowrap';
+
+        left.append(icon, titleSpan);
+
+        const right = document.createElement('div');
+        right.style.display = 'flex';
+        right.style.alignItems = 'center';
+        right.style.gap = '8px';
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'project-file-row-del';
+        delBtn.title = '刪除此對話';
+        delBtn.innerHTML = '<i class="fa-solid fa-trash"></i>';
+        delBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const ok = await showCustomConfirm({
+            title: '刪除專案對話',
+            message: `確定要刪除專案內的對話「${title}」嗎？`,
+            confirmText: '確定刪除',
+            cancelText: '取消',
+            danger: true
+          });
+          if (!ok) return;
+          delete this.chatManager.data[title];
+          this.chatManager.saveData();
+          this.renderProjectRooms(projectId);
+          this.renderSidebarProjects();
+        });
+
+        const chevron = document.createElement('i');
+        chevron.className = 'fa-solid fa-chevron-right project-room-row-chevron';
+
+        right.append(delBtn, chevron);
+        li.append(left, right);
+        li.addEventListener('click', () => {
+          this.chatManager.selectRoom(title);
+        });
+        this.projectRoomsListEl.appendChild(li);
+      });
+    }
+
+    async loadProjectFiles(projectId) {
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/files`);
+        if (!res.ok) return;
+        const data = await res.json();
+        this.projectFiles = Array.isArray(data.files) ? data.files : [];
+        const project = this.getProjectById(projectId);
+        if (project) {
+          project.file_count = this.projectFiles.length;
+        }
+        if (this.fileCountLabelEl) {
+          this.fileCountLabelEl.textContent = `${this.projectFiles.length} 份文件`;
+        }
+        this.renderProjectFiles();
+      } catch (err) {
+        console.error('載入專案文件失敗:', err);
+      }
+    }
+
+    renderProjectFiles() {
+      if (!this.filesListEl) return;
+      this.filesListEl.innerHTML = '';
+
+      if (this.projectFiles.length === 0) {
+        const empty = document.createElement('li');
+        empty.className = 'project-list-empty';
+        empty.textContent = '尚未上傳參考文件。上傳後此專案內的所有對話都會自動檢索。';
+        this.filesListEl.appendChild(empty);
+        return;
+      }
+
+      this.projectFiles.forEach(file => {
+        const li = document.createElement('li');
+        li.className = 'project-file-row';
+
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = file.name;
+        nameSpan.style.overflow = 'hidden';
+        nameSpan.style.textOverflow = 'ellipsis';
+        nameSpan.style.whiteSpace = 'nowrap';
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'project-file-row-del';
+        delBtn.title = '移除文件';
+        delBtn.innerHTML = '<i class="fa-solid fa-xmark"></i>';
+        delBtn.addEventListener('click', () => this.deleteProjectFile(file.name));
+
+        li.append(nameSpan, delBtn);
+        this.filesListEl.appendChild(li);
+      });
+    }
+
+    async uploadProjectFiles(files) {
+      const projectId = this.activeProjectId;
+      if (!projectId || !files.length) return;
+
+      const formData = new FormData();
+      files.forEach(file => formData.append('files', file));
+
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/files`, {
+          method: 'POST',
+          body: formData
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || data.detail || '上傳失敗');
+        }
+
+        const results = Array.isArray(data.results) ? data.results : [];
+        const succeeded = results.filter(r => r && r.success !== false).length;
+        const failed = results.filter(r => r && r.success === false);
+
+        failed.forEach(r => {
+          showToast(`${r.filename || '檔案'} 上傳失敗：${r.error || '未知錯誤'}`, 'error');
+        });
+        if (succeeded > 0) {
+          showToast(`已上傳 ${succeeded} 份專案參考文件`, 'success');
+        }
+
+        if (Array.isArray(data.files)) {
+          this.projectFiles = data.files;
+          const project = this.getProjectById(projectId);
+          if (project) project.file_count = this.projectFiles.length;
+          if (this.fileCountLabelEl) {
+            this.fileCountLabelEl.textContent = `${this.projectFiles.length} 份文件`;
+          }
+          this.renderProjectFiles();
+        } else {
+          await this.loadProjectFiles(projectId);
+        }
+      } catch (err) {
+        showToast(err.message || '上傳專案文件失敗', 'error');
+      }
+    }
+
+    async deleteProjectFile(filename) {
+      const projectId = this.activeProjectId;
+      if (!projectId) return;
+      try {
+        const res = await fetch(
+          `/api/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(filename)}`,
+          { method: 'DELETE' }
+        );
+        if (!res.ok) throw new Error('刪除文件失敗');
+        showToast(`已移除「${filename}」`, 'success');
+        await this.loadProjectFiles(projectId);
+      } catch (err) {
+        showToast(err.message || '刪除文件失敗', 'error');
+      }
+    }
+
+    openInstructionsEditor() {
+      const project = this.getProjectById(this.activeProjectId);
+      if (!project || !this.instructionsEditorEl) return;
+      if (this.instructionsTextarea) this.instructionsTextarea.value = project.instructions || '';
+      if (this.overridePersonaCheck) this.overridePersonaCheck.checked = Boolean(project.override_persona);
+      this.instructionsPreviewEl?.classList.add('hidden');
+      this.instructionsEditorEl.classList.remove('hidden');
+      this.instructionsTextarea?.focus();
+    }
+
+    closeInstructionsEditor() {
+      this.instructionsEditorEl?.classList.add('hidden');
+      this.instructionsPreviewEl?.classList.remove('hidden');
+    }
+
+    async saveInstructions() {
+      const project = this.getProjectById(this.activeProjectId);
+      if (!project) return;
+      const instructions = (this.instructionsTextarea?.value || '').trim();
+      const overridePersona = Boolean(this.overridePersonaCheck?.checked);
+
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            instructions,
+            override_persona: overridePersona
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.project) throw new Error(data.detail || '儲存專案指令失敗');
+        Object.assign(project, data.project);
+        this.closeInstructionsEditor();
+        this.renderOverview();
+        showToast('已更新專案指令', 'success');
+      } catch (err) {
+        showToast(err.message || '儲存專案指令失敗', 'error');
+      }
+    }
+
+    async toggleMemoryScope() {
+      const project = this.getProjectById(this.activeProjectId);
+      if (!project) return;
+      const nextScope = project.memory_scope === 'global' ? 'project' : 'global';
+
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ memory_scope: nextScope })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.project) throw new Error(data.detail || '切換記憶範圍失敗');
+        Object.assign(project, data.project);
+        this.renderOverview();
+        showToast(
+          nextScope === 'project' ? '記憶範圍已設為「僅限此專案」' : '記憶範圍已設為「共用全域記憶」',
+          'success'
+        );
+      } catch (err) {
+        showToast(err.message || '切換記憶範圍失敗', 'error');
+      }
+    }
+
+    async renameActiveProject() {
+      const project = this.getProjectById(this.activeProjectId);
+      if (!project) return;
+      const nextName = await showCustomPrompt({
+        title: '重新命名專案',
+        message: `將「${project.name}」修改為：`,
+        defaultValue: project.name,
+        placeholder: '輸入新的專案名稱...'
+      });
+      if (!nextName || !nextName.trim() || nextName.trim() === project.name) return;
+
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: nextName.trim() })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.project) throw new Error(data.detail || '重新命名失敗');
+        Object.assign(project, data.project);
+        this.renderSidebarProjects();
+        this.renderOverview();
+        showToast(`專案已更名為「${project.name}」`, 'success');
+      } catch (err) {
+        showToast(err.message || '重新命名失敗', 'error');
+      }
+    }
+
+    async deleteActiveProject() {
+      const project = this.getProjectById(this.activeProjectId);
+      if (!project) return;
+      const ok = await showCustomConfirm({
+        title: '刪除專案空間',
+        message: `確定要刪除「${project.name}」嗎？此專案內的參考文件、專屬記憶與專案對話都將一併移除。`,
+        confirmText: '確定刪除',
+        cancelText: '取消',
+        danger: true
+      });
+      if (!ok) return;
+
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {
+          method: 'DELETE'
+        });
+        if (!res.ok) throw new Error('刪除專案失敗');
+
+        // 移除屬於此專案的本機聊天室
+        Object.keys(this.chatManager.data).forEach(title => {
+          if (this.chatManager.data[title]?.projectId === project.id) {
+            delete this.chatManager.data[title];
+          }
+        });
+        this.chatManager.saveData();
+
+        this.projects = this.projects.filter(p => p.id !== project.id);
+        this.activeProjectId = null;
+        this.closeOverview();
+        this.syncProjectBannerForRoom(null);
+        this.renderSidebarProjects();
+        this.chatManager.renderSidebar();
+        this.chatManager.selectFirstRoom();
+        showToast(`已刪除專案「${project.name}」`, 'success');
+      } catch (err) {
+        showToast(err.message || '刪除專案失敗', 'error');
+      }
+    }
+
+    _generateProjectRoomTitle(promptText) {
+      const base = promptText.replace(/\s+/g, ' ').trim().slice(0, 18) || '專案對話';
+      let candidate = base;
+      let idx = 2;
+      while (this.chatManager.data[candidate]) {
+        candidate = `${base} (${idx})`;
+        idx++;
+      }
+      return candidate;
+    }
+
+    startNewChatInProject() {
+      const project = this.getProjectById(this.activeProjectId);
+      if (!project) return;
+      const text = (this.newChatInput?.value || '').trim();
+      if (!text) {
+        this.newChatInput?.focus();
+        return;
+      }
+
+      const roomTitle = this._generateProjectRoomTitle(text);
+      this.chatManager.data[roomTitle] = {
+        messages: [],
+        pinned: false,
+        projectId: project.id
+      };
+      this.chatManager.saveData();
+      this.newChatInput.value = '';
+
+      this.renderSidebarProjects();
+      this.chatManager.selectRoom(roomTitle);
+      if (this.chatManager.chatInput) {
+        this.chatManager.chatInput.value = text;
+        this.chatManager.sendMessage();
+      }
+    }
+
+    syncProjectBannerForRoom(roomObj) {
+      if (!this.bannerEl) return;
+      const projectId =
+        !this.isOverviewOpen && !this.chatManager?.isTemporaryChat
+          ? roomObj?.projectId
+          : null;
+      const project = this.getProjectById(projectId);
+
+      if (!project) {
+        this.bannerEl.classList.add('hidden');
+        this.renderSidebarProjects();
+        return;
+      }
+
+      this.activeProjectId = project.id;
+      this.bannerEl.classList.remove('hidden');
+      if (this.bannerNameEl) {
+        this.bannerNameEl.textContent = `返回專案：${project.name}`;
+      }
+      if (this.bannerTagsEl) {
+        this.bannerTagsEl.innerHTML = '';
+        const tags = [];
+        if ((project.instructions || '').trim()) tags.push('專案指令');
+        if (project.override_persona) tags.push('純專業模式');
+        tags.push(project.memory_scope === 'global' ? '共用記憶' : '獨立記憶');
+        if (Number(project.file_count || 0) > 0) tags.push(`${project.file_count} 份文件`);
+
+        tags.forEach(label => {
+          const span = document.createElement('span');
+          span.className = 'project-banner-tag';
+          span.textContent = label;
+          this.bannerTagsEl.appendChild(span);
+        });
+      }
+      this.renderSidebarProjects();
+    }
+  }
+
   // ========== 應用初始化 ==========
   document.addEventListener('DOMContentLoaded', function () {
     const live2dController = new Live2DController();
     const chatManager = new ChatManager();
+    const projectManager = new ProjectManager(chatManager);
     const fileManager = new FileManager();
     const memoryManager = new MemoryManager();
     const uiController = new UIController();
@@ -4214,6 +4897,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
     window.app = {
       live2d: live2dController,
       chat: chatManager,
+      projects: projectManager,
       file: fileManager,
       memory: memoryManager,
       ui: uiController,

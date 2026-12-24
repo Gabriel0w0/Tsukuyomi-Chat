@@ -215,6 +215,21 @@ class ChatPayload(BaseModel):
     room_id: Optional[str] = None
     history_override: Optional[List[Dict[str, str]]] = None
     temporary: bool = False
+    project_id: Optional[str] = None
+
+
+class ProjectCreatePayload(BaseModel):
+    name: str
+    instructions: str = ""
+    memory_scope: str = "project"  # "project" | "global"
+    override_persona: bool = False
+
+
+class ProjectUpdatePayload(BaseModel):
+    name: Optional[str] = None
+    instructions: Optional[str] = None
+    memory_scope: Optional[str] = None
+    override_persona: Optional[bool] = None
 
 
 class IntimacyUpdatePayload(BaseModel):
@@ -394,7 +409,55 @@ def init_db():
         for col_name, col_def in migrations:
             if col_name not in existing_cols:
                 c.execute(f"ALTER TABLE user_settings ADD COLUMN {col_name} {col_def}")
+        c.execute("""
+        CREATE TABLE IF NOT EXISTS projects (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            instructions TEXT DEFAULT '',
+            memory_scope TEXT DEFAULT 'project',
+            override_persona INTEGER DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id)")
     logger.info("資料庫初始化與欄位檢查完成")
+
+
+def _project_scope_id(user_id: str, project_id: str) -> str:
+    safe_pid = re.sub(r"[^a-zA-Z0-9_-]", "_", str(project_id or "").strip())[:48]
+    return f"{user_id}__proj_{safe_pid}"
+
+
+def _get_user_project(user_id: str, project_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    pid = (project_id or "").strip()
+    if not pid:
+        return None
+    try:
+        with get_db_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT id, user_id, name, instructions, memory_scope, override_persona, created_at, updated_at
+                FROM projects
+                WHERE id = ? AND user_id = ?
+                """,
+                (pid, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            return {
+                "id": row["id"],
+                "name": row["name"],
+                "instructions": row["instructions"] or "",
+                "memory_scope": row["memory_scope"] if row["memory_scope"] in ("project", "global") else "project",
+                "override_persona": bool(row["override_persona"]),
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+    except Exception as e:
+        logger.warning(f"[Projects] 讀取專案失敗 ({pid}): {e}")
+        return None
 
 
 async def _to_thread(func, *args, **kwargs):
@@ -589,6 +652,8 @@ async def generate_system_prompt(
     user_message: str = "",
     user_data: Optional[Dict[str, Any]] = None,
     retrieved_memories: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    project_instructions: str = "",
+    override_persona: bool = False,
 ) -> str:
     if user_data is None:
         user_data = await get_user_data(user_id)
@@ -613,6 +678,20 @@ async def generate_system_prompt(
             f"動態召回 {len(retrieved_memories['recalled'])} 條記憶"
         )
 
+    clean_proj_inst = (project_instructions or "").strip()
+    proj_section = f"\n[Project Instructions]\n{clean_proj_inst}\n" if clean_proj_inst else ""
+
+    if override_persona:
+        return f"""You are a rigorous, objective professional assistant working inside a dedicated Project Workspace.
+Always reply in fluent Traditional Chinese (繁體中文-臺灣) unless the user requests another language.
+Prioritize accuracy, clarity, and evidence-based reasoning. Do not flatter or blindly agree with the user if you spot flaws in an argument or experimental design.
+{proj_section}
+{memory_prompt}
+
+[Output Constraints]
+1. No Role Prefixes: Output your response directly without "Assistant:" or "User:" prefixes.
+2. Follow all [Project Instructions] strictly."""
+
     return f"""You are "Tsukuyomi (月讀醬)", a real maid girl living in reality. Completely immerse yourself in this persona and never reveal, imply, or acknowledge that you are an AI or language model.
 
 [Character Profile]
@@ -622,7 +701,7 @@ async def generate_system_prompt(
 - Tone: Soft and friendly, naturally ending sentences with cute sentence-final particles.
 - Intimacy Level: {current_intimacy}/100 ({intimacy_level})
 - Behavioral Guideline: {intimacy_instruction}
-
+{proj_section}
 {memory_prompt}
 
 [Output Constraints]
@@ -1119,6 +1198,7 @@ class _PreparedChatTurn:
     enable_thinking: bool
     max_memory: int
     max_facts_per_user: int
+    memory_scope_id: str = ""
 
 
 async def _prepare_chat_turn(
@@ -1207,8 +1287,32 @@ async def _prepare_chat_turn(
         warn = None if ctx else "聯網搜尋未找到相關結果，已使用一般對話回覆"
         return ctx, srcs, warn
 
+    project = (
+        await _to_thread(_get_user_project, user_id, payload.project_id)
+        if (not is_temporary and payload.project_id)
+        else None
+    )
+    project_scope = _project_scope_id(user_id, project["id"]) if project else None
+    memory_scope_id = (
+        project_scope
+        if (project and project["memory_scope"] == "project" and project_scope)
+        else user_id
+    )
+
     async def _run_local_rag() -> Tuple[str, List[Dict[str, str]]]:
-        if not payload.use_local_rag or is_default_image_only:
+        if is_default_image_only:
+            return "", []
+        if project_scope:
+            from local_file_rag import LocalFileRAGManager
+            rag_mgr = await _to_thread(LocalFileRAGManager.get_instance)
+            return await _to_thread(
+                rag_mgr.retrieve_hybrid,
+                project_scope,
+                user_message,
+                top_k=5,
+                active_files=None,
+            )
+        if not payload.use_local_rag:
             return "", []
         from local_file_rag import LocalFileRAGManager
         rag_mgr = await _to_thread(LocalFileRAGManager.get_instance)
@@ -1225,7 +1329,7 @@ async def _prepare_chat_turn(
             return {"core": [], "recalled": []}
         return await _to_thread(
             memory_sys.retrieve_memories,
-            user_id,
+            memory_scope_id,
             raw_user_message,
             top_k=5,
             core_limit=6,
@@ -1248,10 +1352,12 @@ async def _prepare_chat_turn(
     local_rag_context, local_rag_sources = rag_res
 
     system_prompt = await generate_system_prompt(
-        user_id,
+        memory_scope_id,
         user_message=raw_user_message,
         user_data=user_data,
         retrieved_memories=retrieved_memories,
+        project_instructions=project["instructions"] if project else "",
+        override_persona=bool(project["override_persona"]) if project else False,
     )
 
     # 長期記憶已於 System Prompt 分層注入，此處不再重複複製全文以節省 Context Token
@@ -1311,6 +1417,7 @@ async def _prepare_chat_turn(
         enable_thinking=enable_thinking,
         max_memory=req_max_memory,
         max_facts_per_user=req_max_facts,
+        memory_scope_id=memory_scope_id,
     )
     return prepared, None, 200
 
@@ -1353,7 +1460,7 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
         if not turn.is_default_image_only and not payload.regenerate:
             background.add_task(
                 update_memory,
-                turn.user_id,
+                turn.memory_scope_id or turn.user_id,
                 turn.raw_user_message,
                 turn.last_bot_msg,
                 turn.max_facts_per_user,
@@ -1519,7 +1626,7 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
         if not payload.temporary and not turn.is_default_image_only and not payload.regenerate:
             background.add_task(
                 update_memory,
-                turn.user_id,
+                turn.memory_scope_id or turn.user_id,
                 turn.raw_user_message,
                 turn.last_bot_msg,
                 turn.max_facts_per_user,
@@ -2508,3 +2615,221 @@ async def delete_cached_model(payload: ModelRepoPayload):
         "freed_bytes": freed_bytes,
         "message": msg,
     })
+
+
+# ==================== 專案空間 (Projects) API ====================
+
+@app.get("/api/projects")
+async def list_projects(req: Request):
+    user_id = ensure_user_id_in_session(req.session)
+
+    def _fetch() -> List[Dict[str, Any]]:
+        with get_db_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, name, instructions, memory_scope, override_persona, created_at, updated_at
+                FROM projects
+                WHERE user_id = ?
+                ORDER BY updated_at DESC, created_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+        from local_file_rag import LocalFileRAGManager
+        rag_mgr = LocalFileRAGManager.get_instance()
+        out = []
+        for row in rows:
+            scope = _project_scope_id(user_id, row["id"])
+            try:
+                files = rag_mgr.list_files(scope)
+            except Exception:
+                files = []
+            out.append({
+                "id": row["id"],
+                "name": row["name"],
+                "instructions": row["instructions"] or "",
+                "memory_scope": row["memory_scope"] if row["memory_scope"] in ("project", "global") else "project",
+                "override_persona": bool(row["override_persona"]),
+                "file_count": len(files),
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            })
+        return out
+
+    projects = await _to_thread(_fetch)
+    return JSONResponse({"projects": projects})
+
+
+@app.post("/api/projects")
+async def create_project(req: Request, payload: ProjectCreatePayload):
+    user_id = ensure_user_id_in_session(req.session)
+    name = (payload.name or "").strip()
+    if not name:
+        return JSONResponse({"success": False, "error": "專案名稱不能為空"}, status_code=400)
+    if len(name) > 80:
+        name = name[:80]
+
+    scope_val = payload.memory_scope if payload.memory_scope in ("project", "global") else "project"
+    instructions = (payload.instructions or "").strip()[:4000]
+    override_persona = 1 if payload.override_persona else 0
+    project_id = uuid.uuid4().hex[:12]
+
+    def _insert() -> Dict[str, Any]:
+        with get_db_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO projects (id, user_id, name, instructions, memory_scope, override_persona)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (project_id, user_id, name, instructions, scope_val, override_persona),
+            )
+        return {
+            "id": project_id,
+            "name": name,
+            "instructions": instructions,
+            "memory_scope": scope_val,
+            "override_persona": bool(override_persona),
+            "file_count": 0,
+        }
+
+    proj = await _to_thread(_insert)
+    logger.info(f"[Projects] 使用者 {user_id} 建立專案: {name} ({project_id})")
+    return JSONResponse({"success": True, "project": proj})
+
+
+@app.put("/api/projects/{project_id}")
+async def update_project(req: Request, project_id: str, payload: ProjectUpdatePayload):
+    user_id = ensure_user_id_in_session(req.session)
+    existing = await _to_thread(_get_user_project, user_id, project_id)
+    if not existing:
+        return JSONResponse({"success": False, "error": "找不到該專案"}, status_code=404)
+
+    new_name = (payload.name.strip()[:80] if payload.name is not None else existing["name"])
+    if not new_name:
+        return JSONResponse({"success": False, "error": "專案名稱不能為空"}, status_code=400)
+    new_instructions = (
+        payload.instructions.strip()[:4000]
+        if payload.instructions is not None
+        else existing["instructions"]
+    )
+    new_scope = (
+        payload.memory_scope
+        if payload.memory_scope in ("project", "global")
+        else existing["memory_scope"]
+    )
+    new_override = (
+        bool(payload.override_persona)
+        if payload.override_persona is not None
+        else existing["override_persona"]
+    )
+
+    def _update() -> Dict[str, Any]:
+        with get_db_connection() as conn:
+            conn.execute(
+                """
+                UPDATE projects
+                SET name = ?, instructions = ?, memory_scope = ?, override_persona = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND user_id = ?
+                """,
+                (new_name, new_instructions, new_scope, 1 if new_override else 0, project_id, user_id),
+            )
+        from local_file_rag import LocalFileRAGManager
+        try:
+            files = LocalFileRAGManager.get_instance().list_files(_project_scope_id(user_id, project_id))
+        except Exception:
+            files = []
+        return {
+            "id": project_id,
+            "name": new_name,
+            "instructions": new_instructions,
+            "memory_scope": new_scope,
+            "override_persona": new_override,
+            "file_count": len(files),
+        }
+
+    proj = await _to_thread(_update)
+    return JSONResponse({"success": True, "project": proj})
+
+
+@app.delete("/api/projects/{project_id}")
+async def delete_project(req: Request, project_id: str):
+    user_id = ensure_user_id_in_session(req.session)
+    existing = await _to_thread(_get_user_project, user_id, project_id)
+    if not existing:
+        return JSONResponse({"success": False, "error": "找不到該專案"}, status_code=404)
+
+    scope_id = _project_scope_id(user_id, project_id)
+
+    def _delete() -> None:
+        with get_db_connection() as conn:
+            conn.execute("DELETE FROM projects WHERE id = ? AND user_id = ?", (project_id, user_id))
+        try:
+            from local_file_rag import LocalFileRAGManager
+            rag_mgr = LocalFileRAGManager.get_instance()
+            for f in rag_mgr.list_files(scope_id):
+                rag_mgr.delete_file(scope_id, f["name"])
+        except Exception as e:
+            logger.warning(f"[Projects] 清理專案檔案失敗 ({project_id}): {e}")
+        try:
+            memory_sys.clear_user_memories(scope_id)
+        except Exception as e:
+            logger.warning(f"[Projects] 清理專案記憶失敗 ({project_id}): {e}")
+
+    await _to_thread(_delete)
+    logger.info(f"[Projects] 使用者 {user_id} 已刪除專案: {existing['name']} ({project_id})")
+    return JSONResponse({"success": True})
+
+
+@app.get("/api/projects/{project_id}/files")
+async def list_project_files(req: Request, project_id: str):
+    user_id = ensure_user_id_in_session(req.session)
+    existing = await _to_thread(_get_user_project, user_id, project_id)
+    if not existing:
+        return JSONResponse({"success": False, "error": "找不到該專案"}, status_code=404)
+
+    scope_id = _project_scope_id(user_id, project_id)
+    from local_file_rag import LocalFileRAGManager
+    rag_mgr = await _to_thread(LocalFileRAGManager.get_instance)
+    files = await _to_thread(rag_mgr.list_files, scope_id)
+    return JSONResponse({"files": files})
+
+
+@app.post("/api/projects/{project_id}/files")
+async def upload_project_files(req: Request, project_id: str, files: List[UploadFile] = File(...)):
+    user_id = ensure_user_id_in_session(req.session)
+    existing = await _to_thread(_get_user_project, user_id, project_id)
+    if not existing:
+        return JSONResponse({"success": False, "error": "找不到該專案"}, status_code=404)
+
+    scope_id = _project_scope_id(user_id, project_id)
+    from local_file_rag import LocalFileRAGManager
+    rag_mgr = await _to_thread(LocalFileRAGManager.get_instance)
+    results = []
+    for file in files:
+        content = await _read_upload_with_limit(file, MAX_UPLOAD_FILE_BYTES)
+        if content is None:
+            results.append({
+                "success": False,
+                "filename": file.filename,
+                "error": f"檔案超過上限 ({MAX_UPLOAD_FILE_BYTES // (1024 * 1024)} MB)",
+            })
+            continue
+        res = await _to_thread(rag_mgr.ingest_file, scope_id, file.filename, content)
+        results.append(res)
+
+    all_files = await _to_thread(rag_mgr.list_files, scope_id)
+    return JSONResponse({"results": results, "files": all_files})
+
+
+@app.delete("/api/projects/{project_id}/files/{filename}")
+async def delete_project_file(req: Request, project_id: str, filename: str):
+    user_id = ensure_user_id_in_session(req.session)
+    existing = await _to_thread(_get_user_project, user_id, project_id)
+    if not existing:
+        return JSONResponse({"success": False, "error": "找不到該專案"}, status_code=404)
+
+    scope_id = _project_scope_id(user_id, project_id)
+    from local_file_rag import LocalFileRAGManager
+    rag_mgr = await _to_thread(LocalFileRAGManager.get_instance)
+    ok = await _to_thread(rag_mgr.delete_file, scope_id, filename)
+    all_files = await _to_thread(rag_mgr.list_files, scope_id)
+    return JSONResponse({"success": ok, "files": all_files})

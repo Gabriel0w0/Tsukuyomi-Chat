@@ -62,6 +62,16 @@
 
       <!-- 聊天室側邊欄 -->
       <div id="sidebar-chat" class="sidebar-content">
+        <div class="sidebar-projects-section" id="projectsSidebarSection">
+          <div class="sidebar-header-with-btn sidebar-projects-header">
+            <div class="sidebar-header"><i class="fa-regular fa-folder-open"></i> 專案空間</div>
+            <button type="button" id="newProjectBtn" class="new-chat-btn" title="新增專案空間">
+              <i class="fa fa-plus"></i>
+            </button>
+          </div>
+          <ul id="projectList" class="project-list"></ul>
+        </div>
+
         <div class="sidebar-header-with-btn">
           <div class="sidebar-header">歷史聊天室</div>
           <div class="sidebar-header-actions">
@@ -169,6 +179,111 @@
       <!-- 1. 聊天視圖 -->
       <div id="chat-view" class="view-section active">
         <div id="chat-box">
+          <!-- 專案對話頂部麵包屑列 -->
+          <div id="projectChatBanner" class="project-chat-banner hidden">
+            <button type="button" id="backToProjectOverviewBtn" class="project-banner-back">
+              <i class="fa-solid fa-arrow-left"></i>
+              <span id="projectBannerName">專案空間</span>
+            </button>
+            <div class="project-banner-tags" id="projectBannerTags"></div>
+          </div>
+
+          <!-- 專案總覽頁（仿 Projects 工作空間） -->
+          <div id="projectOverviewPanel" class="project-overview-panel hidden">
+            <div class="project-overview-inner">
+              <div class="project-overview-header">
+                <div class="project-overview-title-group">
+                  <div class="project-folder-badge">
+                    <i class="fa-regular fa-folder"></i>
+                  </div>
+                  <div>
+                    <h2 id="projectOverviewName">專案名稱</h2>
+                    <span class="project-overview-subtitle">專案空間</span>
+                  </div>
+                </div>
+                <div class="project-overview-actions">
+                  <button type="button" id="renameProjectBtn" class="project-icon-btn" title="重新命名專案">
+                    <i class="fa-solid fa-pen"></i>
+                  </button>
+                  <button type="button" id="deleteProjectBtn" class="project-icon-btn danger" title="刪除專案">
+                    <i class="fa-solid fa-trash"></i>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 參考文件 & 專案指令 雙欄卡片 -->
+              <div class="project-summary-grid">
+                <button type="button" id="projectFilesCardBtn" class="project-summary-card">
+                  <div class="project-card-label"><i class="fa-solid fa-paperclip"></i> 參考文件</div>
+                  <div class="project-card-value" id="projectFileCountLabel">0 份文件</div>
+                </button>
+                <button type="button" id="projectInstructionsCardBtn" class="project-summary-card">
+                  <div class="project-card-label"><i class="fa-solid fa-sliders"></i> 專案指令</div>
+                  <div class="project-card-value" id="projectInstructionsStatusLabel">未設定</div>
+                </button>
+              </div>
+
+              <!-- 專案參考文件展開管理區 -->
+              <div id="projectFilesDrawer" class="project-sub-card hidden">
+                <div class="project-sub-card-header">
+                  <span><i class="fa-solid fa-book"></i> 專案參考文件（此專案獨立 RAG 索引）</span>
+                  <label for="projectFileUploadInput" class="project-upload-btn">
+                    <i class="fa-solid fa-upload"></i> 上傳文件
+                  </label>
+                  <input type="file" id="projectFileUploadInput" style="display:none" multiple
+                    accept=".pdf,.cpp,.cc,.cxx,.c,.h,.hpp,.py,.js,.ts,.md,.tex,.txt,.json">
+                </div>
+                <ul id="projectFilesList" class="project-files-list"></ul>
+              </div>
+
+              <!-- 專案指令預覽與編輯卡片 -->
+              <div class="project-instructions-box" id="projectInstructionsBox">
+                <div class="project-instructions-header">
+                  <span>專案指令</span>
+                  <button type="button" id="editProjectInstructionsBtn" class="project-inline-link">編輯</button>
+                </div>
+                <p id="projectInstructionsPreview" class="project-instructions-preview">尚未設定專案指令，點擊「編輯」為此專案自訂回覆風格或研究規範。</p>
+                <div id="projectInstructionsEditor" class="project-instructions-editor hidden">
+                  <textarea id="projectInstructionsTextarea" rows="4"
+                    placeholder="例如：以學術研究為目的，保持客觀，主動指出實驗設計的缺陷，不因使用者偏好而改變研究結論。"></textarea>
+                  <label class="project-persona-checkbox">
+                    <input type="checkbox" id="projectOverridePersonaCheck">
+                    <span>停用月讀醬女僕人設（以純專業客觀模式執行專案指令）</span>
+                  </label>
+                  <div class="project-editor-actions">
+                    <button type="button" id="cancelProjectInstructionsBtn" class="msg-edit-btn cancel">取消</button>
+                    <button type="button" id="saveProjectInstructionsBtn" class="msg-edit-btn save">儲存指令</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 記憶範圍列 -->
+              <div class="project-memory-scope-row">
+                <div class="project-memory-scope-label">
+                  <i class="fa-solid fa-brain"></i>
+                  <span>記憶範圍</span>
+                </div>
+                <button type="button" id="toggleProjectMemoryScopeBtn" class="project-scope-toggle" title="點擊切換此專案的長期記憶隔離範圍">
+                  僅限此專案
+                </button>
+              </div>
+
+              <!-- 專案聊天室列表 -->
+              <div class="project-rooms-section">
+                <div class="project-rooms-title">專案聊天室</div>
+                <ul id="projectRoomsList" class="project-rooms-list"></ul>
+              </div>
+
+              <!-- 底部：在此專案中開始新對話 -->
+              <div class="project-new-chat-bar">
+                <input type="text" id="projectNewChatInput" placeholder="+ 在此專案中開始新對話..." autocomplete="off">
+                <button type="button" id="projectNewChatSendBtn" title="建立並發送">
+                  <i class="fa-regular fa-paper-plane"></i>
+                </button>
+              </div>
+            </div>
+          </div>
+
           <div id="chat-messages">
             <div class="chat-message bot">哈囉，有什麼可以幫你的？</div>
             <div id="typing-indicator" class="chat-message bot typing-indicator hidden">
