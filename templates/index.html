@@ -327,6 +327,11 @@
                   <i class="fa-solid fa-sliders"></i>
                   <span>開關 Local RAG 檔案面板</span>
                 </button>
+                <div class="attach-menu-divider"></div>
+                <button type="button" class="attach-menu-item" id="quickOpenArtifactBtn">
+                  <i class="fa-solid fa-code"></i>
+                  <span>開啟工作區（編輯程式碼 / 文字）</span>
+                </button>
               </div>
             </div>
 
@@ -485,6 +490,83 @@
           </div>
 
         </div>
+
+        <!-- 可拖曳分隔線（調整工作區寬度） -->
+        <div id="artifactResizer" class="artifact-resizer hidden" title="拖曳調整工作區寬度（雙擊重設）" role="separator" aria-orientation="vertical"></div>
+
+        <!-- Artifacts 獨立工作區側邊面板 -->
+        <aside id="artifactWorkspacePanel" class="artifact-workspace-panel hidden" aria-label="Artifacts Workspace">
+          <div class="artifact-card">
+            <div class="artifact-header">
+              <div class="artifact-title-group" id="artifactTitleGroup" title="點擊重新命名檔案（副檔名會自動切換語法高亮）">
+                <i class="fa-solid fa-code artifact-code-icon"></i>
+                <span id="artifactFilename" class="artifact-filename">snippet.cpp</span>
+              </div>
+              <div class="artifact-header-actions">
+                <button type="button" id="artifactNewBtn" class="artifact-icon-btn" title="建立空白文件／程式碼">
+                  <i class="fa-solid fa-file-circle-plus"></i>
+                </button>
+                <button type="button" id="artifactCopyBtn" class="artifact-icon-btn" title="複製內容">
+                  <i class="fa-regular fa-copy"></i>
+                </button>
+                <button type="button" id="artifactDownloadBtn" class="artifact-icon-btn" title="下載檔案">
+                  <i class="fa-solid fa-download"></i>
+                </button>
+                <button type="button" id="artifactFullscreenBtn" class="artifact-icon-btn" title="全螢幕模式">
+                  <i class="fa-solid fa-expand"></i>
+                </button>
+                <button type="button" id="artifactCloseBtn" class="artifact-icon-btn" title="關閉工作區">
+                  <i class="fa-solid fa-xmark"></i>
+                </button>
+              </div>
+            </div>
+
+            <div class="artifact-toolbar">
+              <div class="artifact-mode-tabs" role="tablist">
+                <button type="button" id="artifactTabEditor" class="artifact-mode-tab active" role="tab" aria-selected="true">Editor</button>
+                <button type="button" id="artifactTabPreview" class="artifact-mode-tab" role="tab" aria-selected="false">Preview</button>
+              </div>
+              <div class="artifact-version-nav">
+                <button type="button" id="artifactPrevVerBtn" class="artifact-ver-btn" title="上一個版本" disabled>
+                  <i class="fa-solid fa-chevron-left"></i>
+                </button>
+                <span id="artifactVerLabel" class="artifact-ver-label">1/1</span>
+                <button type="button" id="artifactNextVerBtn" class="artifact-ver-btn" title="下一個版本" disabled>
+                  <i class="fa-solid fa-chevron-right"></i>
+                </button>
+              </div>
+            </div>
+
+            <div class="artifact-body">
+              <!-- Editor 檢視（含同步行號與可編輯程式碼） -->
+              <div id="artifactEditorView" class="artifact-editor-view">
+                <div class="artifact-editor-shell">
+                  <pre id="artifactEditorGutter" class="artifact-line-gutter" aria-hidden="true">1</pre>
+                  <textarea id="artifactCodeTextarea" class="artifact-code-textarea" placeholder="在此輸入或貼上程式碼、長篇文字、Markdown 或 HTML..." spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+                </div>
+              </div>
+
+              <!-- Preview 檢視（程式碼行號高亮 / HTML&SVG 沙盒預覽 / Markdown 渲染） -->
+              <div id="artifactPreviewView" class="artifact-preview-view hidden">
+                <div id="artifactCodePreview" class="artifact-code-preview hidden"></div>
+                <div id="artifactMarkdownPreview" class="artifact-md-preview hidden"></div>
+                <iframe id="artifactPreviewFrame" class="artifact-preview-frame hidden" sandbox="allow-scripts" title="Artifact Preview"></iframe>
+              </div>
+            </div>
+
+            <div class="artifact-footer">
+              <span id="artifactFooterMeta" class="artifact-footer-meta">Code · Version 1</span>
+              <div class="artifact-footer-actions">
+                <button type="button" id="artifactSaveVerBtn" class="artifact-save-ver-btn hidden">
+                  <i class="fa-solid fa-floppy-disk"></i> 儲存為新版本
+                </button>
+                <button type="button" id="artifactSendToChatBtn" class="artifact-send-chat-btn" title="將目前工作區內容傳送到聊天室">
+                  <i class="fa-solid fa-paper-plane"></i> 傳送到對話
+                </button>
+              </div>
+            </div>
+          </div>
+        </aside>
       </div>
 
       <!-- 2. 研究視圖 -->

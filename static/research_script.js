@@ -325,10 +325,23 @@ function renderMarkdownToElement(container, rawText) {
     header.className = 'code-block-header';
     header.innerHTML = `
       <span class="code-lang-label">${escapeHtml(langLabel)}</span>
-      <button type="button" class="code-copy-btn" title="複製程式碼">
-        <i class="fa-regular fa-copy"></i> <span>複製</span>
-      </button>
+      <div class="code-header-actions">
+        <button type="button" class="code-artifact-btn" title="在獨立工作區開啟 (Artifacts)">
+          <i class="fa-solid fa-up-right-from-square"></i> <span>工作區</span>
+        </button>
+        <button type="button" class="code-copy-btn" title="複製程式碼">
+          <i class="fa-regular fa-copy"></i> <span>複製</span>
+        </button>
+      </div>
     `;
+
+    const artifactBtn = header.querySelector('.code-artifact-btn');
+    artifactBtn.addEventListener('click', () => {
+      window.app?.artifacts?.openFromCodeBlock?.({
+        code: codeEl.textContent || '',
+        lang: langLabel
+      });
+    });
 
     const copyBtn = header.querySelector('.code-copy-btn');
     copyBtn.addEventListener('click', async () => {
@@ -5041,12 +5054,663 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
   }
 
+  // ========== Artifacts 獨立工作區管理器 ==========
+  class ArtifactManager {
+    constructor(chatManager) {
+      this.chatManager = chatManager;
+      this.storageKey = 'tsukuyomi_artifacts_v1';
+      this.widthStorageKey = 'tsukuyomi_artifact_width_v1';
+      this.store = this._loadStore(); // { [roomKey]: [{ id, filename, lang, displayLang, versions: [{ code, createdAt }], activeVersionIndex }] }
+      this.activeRoomKey = null;
+      this.activeArtifactId = null;
+      this.activeMode = 'preview'; // 'editor' | 'preview'
+      this.isDirty = false;
+      this.isFullscreen = false;
+
+      this.chatViewEl = document.getElementById('chat-view');
+      this.resizerEl = document.getElementById('artifactResizer');
+      this.panelEl = document.getElementById('artifactWorkspacePanel');
+      this.titleGroupEl = document.getElementById('artifactTitleGroup');
+      this.filenameEl = document.getElementById('artifactFilename');
+      this.newBtn = document.getElementById('artifactNewBtn');
+      this.copyBtn = document.getElementById('artifactCopyBtn');
+      this.downloadBtn = document.getElementById('artifactDownloadBtn');
+      this.fullscreenBtn = document.getElementById('artifactFullscreenBtn');
+      this.closeBtn = document.getElementById('artifactCloseBtn');
+      this.quickOpenBtn = document.getElementById('quickOpenArtifactBtn');
+
+      this.tabEditorBtn = document.getElementById('artifactTabEditor');
+      this.tabPreviewBtn = document.getElementById('artifactTabPreview');
+      this.prevVerBtn = document.getElementById('artifactPrevVerBtn');
+      this.nextVerBtn = document.getElementById('artifactNextVerBtn');
+      this.verLabelEl = document.getElementById('artifactVerLabel');
+
+      this.editorViewEl = document.getElementById('artifactEditorView');
+      this.editorGutterEl = document.getElementById('artifactEditorGutter');
+      this.codeTextarea = document.getElementById('artifactCodeTextarea');
+
+      this.previewViewEl = document.getElementById('artifactPreviewView');
+      this.codePreviewEl = document.getElementById('artifactCodePreview');
+      this.mdPreviewEl = document.getElementById('artifactMarkdownPreview');
+      this.framePreviewEl = document.getElementById('artifactPreviewFrame');
+
+      this.footerMetaEl = document.getElementById('artifactFooterMeta');
+      this.saveVerBtn = document.getElementById('artifactSaveVerBtn');
+      this.sendToChatBtn = document.getElementById('artifactSendToChatBtn');
+
+      this.initEvents();
+      this._initResizer();
+    }
+
+    _loadStore() {
+      try {
+        const raw = localStorage.getItem(this.storageKey);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return parsed && typeof parsed === 'object' ? parsed : {};
+      } catch {
+        return {};
+      }
+    }
+
+    _saveStore() {
+      try {
+        localStorage.setItem(this.storageKey, JSON.stringify(this.store));
+      } catch (e) {
+        console.warn('儲存 Artifacts 失敗:', e);
+      }
+    }
+
+    _getRoomKey() {
+      if (this.chatManager?.isTemporaryChat) return '__temporary__';
+      return this.chatManager?.currentRoom || '__default__';
+    }
+
+    _normalizeLangInfo(rawLang, code = '') {
+      const low = String(rawLang || '').trim().toLowerCase();
+      const map = {
+        cpp: { lang: 'cpp', display: 'C++', ext: 'cpp' },
+        'c++': { lang: 'cpp', display: 'C++', ext: 'cpp' },
+        cc: { lang: 'cpp', display: 'C++', ext: 'cpp' },
+        cxx: { lang: 'cpp', display: 'C++', ext: 'cpp' },
+        c: { lang: 'c', display: 'C', ext: 'c' },
+        h: { lang: 'cpp', display: 'C/C++ Header', ext: 'h' },
+        hpp: { lang: 'cpp', display: 'C++ Header', ext: 'hpp' },
+        python: { lang: 'python', display: 'Python', ext: 'py' },
+        py: { lang: 'python', display: 'Python', ext: 'py' },
+        javascript: { lang: 'javascript', display: 'JavaScript', ext: 'js' },
+        js: { lang: 'javascript', display: 'JavaScript', ext: 'js' },
+        jsx: { lang: 'javascript', display: 'JSX', ext: 'jsx' },
+        typescript: { lang: 'typescript', display: 'TypeScript', ext: 'ts' },
+        ts: { lang: 'typescript', display: 'TypeScript', ext: 'ts' },
+        tsx: { lang: 'typescript', display: 'TSX', ext: 'tsx' },
+        html: { lang: 'html', display: 'HTML', ext: 'html' },
+        htm: { lang: 'html', display: 'HTML', ext: 'html' },
+        svg: { lang: 'svg', display: 'SVG', ext: 'svg' },
+        css: { lang: 'css', display: 'CSS', ext: 'css' },
+        markdown: { lang: 'markdown', display: 'Markdown', ext: 'md' },
+        md: { lang: 'markdown', display: 'Markdown', ext: 'md' },
+        json: { lang: 'json', display: 'JSON', ext: 'json' },
+        sql: { lang: 'sql', display: 'SQL', ext: 'sql' },
+        rust: { lang: 'rust', display: 'Rust', ext: 'rs' },
+        rs: { lang: 'rust', display: 'Rust', ext: 'rs' },
+        go: { lang: 'go', display: 'Go', ext: 'go' },
+        java: { lang: 'java', display: 'Java', ext: 'java' },
+        bash: { lang: 'bash', display: 'Shell', ext: 'sh' },
+        sh: { lang: 'bash', display: 'Shell', ext: 'sh' },
+        zsh: { lang: 'bash', display: 'Shell', ext: 'sh' },
+        yaml: { lang: 'yaml', display: 'YAML', ext: 'yaml' },
+        yml: { lang: 'yaml', display: 'YAML', ext: 'yml' },
+        latex: { lang: 'latex', display: 'LaTeX', ext: 'tex' },
+        tex: { lang: 'latex', display: 'LaTeX', ext: 'tex' }
+      };
+      if (map[low]) return map[low];
+
+      const trimmed = String(code || '').trim();
+      if (/^<!doctype html|^<html[\s>]/i.test(trimmed)) return map.html;
+      if (/^<svg[\s>]/i.test(trimmed)) return map.svg;
+      return { lang: low || 'plaintext', display: rawLang ? rawLang.toUpperCase() : 'Code', ext: 'txt' };
+    }
+
+    _inferFilename(code, langInfo) {
+      const text = String(code || '');
+      const ext = langInfo.ext || 'txt';
+
+      // 嘗試從 HTML <title> 推斷
+      if (langInfo.lang === 'html') {
+        const m = text.match(/<title>([^<]{1,40})<\/title>/i);
+        if (m) {
+          const slug = m[1].trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '_').replace(/^_|_$/g, '');
+          if (slug) return `${slug}.html`;
+        }
+        return 'index.html';
+      }
+
+      // 嘗試從 class / struct / def / function 推斷檔名（例如 class BST -> bst.cpp）
+      const patterns = [
+        /\bclass\s+([A-Za-z_][A-Za-z0-9_]*)/,
+        /\bstruct\s+([A-Za-z_][A-Za-z0-9_]*)/,
+        /\bdef\s+([A-Za-z_][A-Za-z0-9_]*)/,
+        /\bfunction\s+([A-Za-z_][A-Za-z0-9_]*)/
+      ];
+      for (const re of patterns) {
+        const m = text.match(re);
+        if (m && m[1] && m[1].toLowerCase() !== 'main') {
+          return `${m[1].toLowerCase()}.${ext}`;
+        }
+      }
+
+      const defaults = {
+        cpp: 'main.cpp',
+        c: 'main.c',
+        python: 'script.py',
+        javascript: 'script.js',
+        typescript: 'index.ts',
+        svg: 'graphic.svg',
+        markdown: 'document.md',
+        css: 'style.css',
+        json: 'data.json'
+      };
+      return defaults[langInfo.lang] || `snippet.${ext}`;
+    }
+
+    initEvents() {
+      this.closeBtn?.addEventListener('click', () => this.close());
+      this.fullscreenBtn?.addEventListener('click', () => this.toggleFullscreen());
+      this.newBtn?.addEventListener('click', () => this.createBlankDraftPrompt());
+      this.sendToChatBtn?.addEventListener('click', () => this.sendToChat());
+
+      this.quickOpenBtn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        window.app?.file?.closeQuickMenu?.();
+        this.openFromQuickMenu();
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && this.isFullscreen) {
+          this.toggleFullscreen(false);
+        }
+      });
+
+      this.copyBtn?.addEventListener('click', async () => {
+        const content = this._getCurrentDisplayedCode();
+        try {
+          await navigator.clipboard.writeText(content);
+          this.copyBtn.innerHTML = '<i class="fa-solid fa-check"></i>';
+          setTimeout(() => {
+            this.copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i>';
+          }, 1500);
+          showToast('已複製工作區內容', 'success', 1800);
+        } catch {
+          showToast('複製失敗，請手動選取', 'warning');
+        }
+      });
+
+      this.downloadBtn?.addEventListener('click', () => {
+        const artifact = this.getActiveArtifact();
+        if (!artifact) return;
+        const content = this._getCurrentDisplayedCode();
+        const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = artifact.filename || 'artifact.txt';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      });
+
+      this.titleGroupEl?.addEventListener('click', async () => {
+        const artifact = this.getActiveArtifact();
+        if (!artifact) return;
+        const nextName = await showCustomPrompt({
+          title: '重新命名檔案',
+          message: '請輸入新的檔案名稱（含副檔名可自動切換語言高亮）：',
+          defaultValue: artifact.filename,
+          placeholder: '例如：bst.cpp、script.py、index.html、notes.md...'
+        });
+        if (!nextName || !nextName.trim()) return;
+        const cleanName = nextName.trim();
+        artifact.filename = cleanName;
+        const extMatch = cleanName.match(/\.([A-Za-z0-9+]+)$/);
+        if (extMatch) {
+          const langInfo = this._normalizeLangInfo(extMatch[1], this._getCurrentDisplayedCode());
+          artifact.lang = langInfo.lang;
+          artifact.displayLang = langInfo.display;
+        }
+        this._saveStore();
+        this.render();
+      });
+
+      this.tabEditorBtn?.addEventListener('click', () => this.setMode('editor'));
+      this.tabPreviewBtn?.addEventListener('click', () => this.setMode('preview'));
+
+      this.prevVerBtn?.addEventListener('click', () => this.stepVersion(-1));
+      this.nextVerBtn?.addEventListener('click', () => this.stepVersion(1));
+
+      this.codeTextarea?.addEventListener('input', () => {
+        this._updateLineGutter(this.codeTextarea.value);
+        const artifact = this.getActiveArtifact();
+        const curVer = artifact?.versions?.[artifact.activeVersionIndex];
+        this.isDirty = Boolean(curVer && this.codeTextarea.value !== curVer.code);
+        this.saveVerBtn?.classList.toggle('hidden', !this.isDirty);
+      });
+
+      this.codeTextarea?.addEventListener('scroll', () => {
+        if (this.editorGutterEl) {
+          this.editorGutterEl.scrollTop = this.codeTextarea.scrollTop;
+        }
+      });
+
+      // 支援 Tab 鍵插入兩個空白
+      this.codeTextarea?.addEventListener('keydown', (e) => {
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          const start = this.codeTextarea.selectionStart;
+          const end = this.codeTextarea.selectionEnd;
+          const val = this.codeTextarea.value;
+          this.codeTextarea.value = val.slice(0, start) + '  ' + val.slice(end);
+          this.codeTextarea.selectionStart = this.codeTextarea.selectionEnd = start + 2;
+          this.codeTextarea.dispatchEvent(new Event('input'));
+        }
+      });
+
+      this.saveVerBtn?.addEventListener('click', () => this.saveEditedAsNewVersion());
+    }
+
+    _initResizer() {
+      if (!this.resizerEl || !this.panelEl) return;
+
+      let isDragging = false;
+
+      const onPointerMove = (e) => {
+        if (!isDragging || !this.chatViewEl || this.isFullscreen) return;
+        const rect = this.chatViewEl.getBoundingClientRect();
+        const minW = 320;
+        const maxW = Math.max(minW, Math.floor(rect.width - 280));
+        const rawW = Math.round(rect.right - e.clientX);
+        const clamped = Math.min(maxW, Math.max(minW, rawW));
+        this.panelEl.style.width = `${clamped}px`;
+      };
+
+      const onPointerUp = () => {
+        if (!isDragging) return;
+        isDragging = false;
+        this.resizerEl.classList.remove('dragging');
+        document.body.classList.remove('artifact-resizing');
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        if (this.panelEl.style.width) {
+          try {
+            localStorage.setItem(this.widthStorageKey, this.panelEl.style.width);
+          } catch {}
+        }
+      };
+
+      this.resizerEl.addEventListener('pointerdown', (e) => {
+        if (this.isFullscreen) return;
+        e.preventDefault();
+        isDragging = true;
+        this.resizerEl.classList.add('dragging');
+        document.body.classList.add('artifact-resizing');
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
+      });
+
+      // 雙擊分隔線還原預設寬度
+      this.resizerEl.addEventListener('dblclick', () => {
+        this.panelEl.style.width = '';
+        try {
+          localStorage.removeItem(this.widthStorageKey);
+        } catch {}
+        showToast('已重設工作區預設寬度', 'info', 1600);
+      });
+    }
+
+    toggleFullscreen(forceState = null) {
+      const next = typeof forceState === 'boolean' ? forceState : !this.isFullscreen;
+      this.isFullscreen = next;
+      this.panelEl?.classList.toggle('fullscreen', next);
+      this.resizerEl?.classList.toggle('hidden', next || this.panelEl?.classList.contains('hidden'));
+      if (this.fullscreenBtn) {
+        this.fullscreenBtn.innerHTML = next
+          ? '<i class="fa-solid fa-compress"></i>'
+          : '<i class="fa-solid fa-expand"></i>';
+        this.fullscreenBtn.title = next ? '退出全螢幕（Esc）' : '全螢幕模式';
+      }
+    }
+
+    openFromQuickMenu() {
+      const roomKey = this._getRoomKey();
+      const roomList = this.store[roomKey];
+      if (Array.isArray(roomList) && roomList.length > 0) {
+        const lastArt = roomList[roomList.length - 1];
+        this.activeRoomKey = roomKey;
+        this.activeArtifactId = lastArt.id;
+        this.isDirty = false;
+        this.activeMode = 'editor';
+        this.open();
+        this.render();
+        this.codeTextarea?.focus();
+        return;
+      }
+      this._createBlankDraft('draft.md');
+    }
+
+    async createBlankDraftPrompt() {
+      const name = await showCustomPrompt({
+        title: '建立新的工作區文件',
+        message: '輸入檔案名稱與副檔名（例如 main.cpp、script.py、index.html、notes.md）：',
+        defaultValue: 'draft.md',
+        placeholder: '例如：main.cpp、script.py、draft.md...'
+      });
+      if (!name || !name.trim()) return;
+      this._createBlankDraft(name.trim());
+    }
+
+    _createBlankDraft(filename) {
+      const roomKey = this._getRoomKey();
+      const extMatch = filename.match(/\.([A-Za-z0-9+]+)$/);
+      const langInfo = this._normalizeLangInfo(extMatch ? extMatch[1] : 'md', '');
+
+      if (!Array.isArray(this.store[roomKey])) {
+        this.store[roomKey] = [];
+      }
+      const art = {
+        id: `art_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        filename,
+        lang: langInfo.lang,
+        displayLang: langInfo.display,
+        versions: [{ code: '', createdAt: Date.now() }],
+        activeVersionIndex: 0
+      };
+      this.store[roomKey].push(art);
+      this._saveStore();
+
+      this.activeRoomKey = roomKey;
+      this.activeArtifactId = art.id;
+      this.isDirty = false;
+      this.activeMode = 'editor';
+      this.open();
+      this.render();
+      if (this.codeTextarea) {
+        this.codeTextarea.value = '';
+        this._updateLineGutter('');
+        this.codeTextarea.focus();
+      }
+    }
+
+    sendToChat() {
+      if (AppState.isBusy()) {
+        showToast(`${AppState.getBusyReason()}，請稍候再傳送喔～`, 'warning');
+        return;
+      }
+      const artifact = this.getActiveArtifact();
+      const rawContent = this._getCurrentDisplayedCode().trim();
+      if (!rawContent) {
+        showToast('工作區內容是空的，請先輸入文字或程式碼喔～', 'warning');
+        this.setMode('editor');
+        this.codeTextarea?.focus();
+        return;
+      }
+
+      // 若編輯器有未儲存的修改，先同步進目前版本或存為新版本
+      if (artifact && this.isDirty) {
+        const curVer = artifact.versions[artifact.activeVersionIndex];
+        if (curVer && !curVer.code.trim()) {
+          curVer.code = this._getCurrentDisplayedCode();
+        } else {
+          artifact.versions.push({ code: this._getCurrentDisplayedCode(), createdAt: Date.now() });
+          artifact.activeVersionIndex = artifact.versions.length - 1;
+        }
+        this.isDirty = false;
+        this._saveStore();
+        this.render();
+      }
+
+      if (this.isFullscreen) {
+        this.toggleFullscreen(false);
+      }
+
+      const filename = artifact?.filename || 'snippet.txt';
+      const lang = artifact?.lang || 'plaintext';
+      const isPlainDoc = lang === 'markdown' || lang === 'plaintext';
+      const formattedBlock = isPlainDoc
+        ? rawContent
+        : `\`\`\`${lang}\n${rawContent}\n\`\`\``;
+
+      const existingPrompt = (this.chatManager?.chatInput?.value || '').trim();
+      let finalMessage = '';
+      if (existingPrompt) {
+        finalMessage = `${existingPrompt}\n\n${formattedBlock}`;
+      } else if (isPlainDoc) {
+        finalMessage = rawContent;
+      } else {
+        finalMessage = `以下是我在工作區編輯的 \`${filename}\`，請幫我檢視：\n\n${formattedBlock}`;
+      }
+
+      if (this.chatManager?.chatInput) {
+        this.chatManager.chatInput.value = finalMessage;
+        this.chatManager.sendMessage();
+      }
+    }
+
+    getActiveArtifact() {
+      if (!this.activeRoomKey || !this.activeArtifactId) return null;
+      const list = this.store[this.activeRoomKey] || [];
+      return list.find(a => a.id === this.activeArtifactId) || null;
+    }
+
+    _getCurrentDisplayedCode() {
+      if (this.activeMode === 'editor' && this.codeTextarea) {
+        return this.codeTextarea.value;
+      }
+      const artifact = this.getActiveArtifact();
+      const ver = artifact?.versions?.[artifact.activeVersionIndex];
+      return ver?.code || '';
+    }
+
+    openFromCodeBlock({ code, lang, filename = null }) {
+      const cleanCode = String(code || '').replace(/\n$/, '');
+      if (!cleanCode.trim()) return;
+
+      const roomKey = this._getRoomKey();
+      const langInfo = this._normalizeLangInfo(lang, cleanCode);
+      const inferredName = filename || this._inferFilename(cleanCode, langInfo);
+
+      if (!Array.isArray(this.store[roomKey])) {
+        this.store[roomKey] = [];
+      }
+      const roomList = this.store[roomKey];
+
+      // 1. 若同聊天室中已有完全相同內容的 Artifact，直接切到該版本
+      for (const art of roomList) {
+        const matchIdx = art.versions.findIndex(v => v.code === cleanCode);
+        if (matchIdx !== -1) {
+          art.activeVersionIndex = matchIdx;
+          this.activeRoomKey = roomKey;
+          this.activeArtifactId = art.id;
+          this.isDirty = false;
+          this.activeMode = 'preview';
+          this.open();
+          this.render();
+          return;
+        }
+      }
+
+      // 2. 若同檔名或同語言已有 Artifact，自動追加為新版本（支援 < 1/2 > 版本切換）
+      let target = roomList.find(a => a.filename === inferredName) || roomList.find(a => a.lang === langInfo.lang);
+      if (target) {
+        target.versions.push({ code: cleanCode, createdAt: Date.now() });
+        target.activeVersionIndex = target.versions.length - 1;
+      } else {
+        target = {
+          id: `art_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          filename: inferredName,
+          lang: langInfo.lang,
+          displayLang: langInfo.display,
+          versions: [{ code: cleanCode, createdAt: Date.now() }],
+          activeVersionIndex: 0
+        };
+        roomList.push(target);
+      }
+
+      this._saveStore();
+      this.activeRoomKey = roomKey;
+      this.activeArtifactId = target.id;
+      this.isDirty = false;
+      this.activeMode = 'preview';
+      this.open();
+      this.render();
+    }
+
+    saveEditedAsNewVersion() {
+      const artifact = this.getActiveArtifact();
+      if (!artifact || !this.codeTextarea) return;
+      const edited = this.codeTextarea.value;
+      artifact.versions.push({ code: edited, createdAt: Date.now() });
+      artifact.activeVersionIndex = artifact.versions.length - 1;
+      this.isDirty = false;
+      this._saveStore();
+      this.render();
+      showToast(`已儲存為 Version ${artifact.versions.length}`, 'success', 2000);
+    }
+
+    stepVersion(delta) {
+      const artifact = this.getActiveArtifact();
+      if (!artifact || artifact.versions.length <= 1) return;
+      const nextIdx = Math.min(artifact.versions.length - 1, Math.max(0, artifact.activeVersionIndex + delta));
+      if (nextIdx === artifact.activeVersionIndex) return;
+      artifact.activeVersionIndex = nextIdx;
+      this.isDirty = false;
+      this._saveStore();
+      this.render();
+    }
+
+    setMode(mode) {
+      this.activeMode = mode === 'editor' ? 'editor' : 'preview';
+      this.render();
+    }
+
+    open() {
+      if (this.panelEl && !this.isFullscreen) {
+        try {
+          const savedW = localStorage.getItem(this.widthStorageKey);
+          if (savedW) this.panelEl.style.width = savedW;
+        } catch {}
+      }
+      this.panelEl?.classList.remove('hidden');
+      if (!this.isFullscreen) {
+        this.resizerEl?.classList.remove('hidden');
+      }
+    }
+
+    close() {
+      if (this.isFullscreen) {
+        this.toggleFullscreen(false);
+      }
+      this.panelEl?.classList.add('hidden');
+      this.resizerEl?.classList.add('hidden');
+    }
+
+    _updateLineGutter(text) {
+      if (!this.editorGutterEl) return;
+      const lineCount = Math.max(1, String(text || '').split('\n').length);
+      const nums = [];
+      for (let i = 1; i <= lineCount; i++) nums.push(String(i));
+      this.editorGutterEl.textContent = nums.join('\n');
+    }
+
+    _renderCodePreview(code, lang) {
+      if (!this.codePreviewEl) return;
+      let highlighted = '';
+      try {
+        if (window.hljs && lang && window.hljs.getLanguage(lang)) {
+          highlighted = window.hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+        } else if (window.hljs) {
+          highlighted = window.hljs.highlightAuto(code).value;
+        } else {
+          highlighted = escapeHtml(code);
+        }
+      } catch {
+        highlighted = escapeHtml(code);
+      }
+
+      const lines = highlighted.split('\n');
+      this.codePreviewEl.innerHTML = lines
+        .map(
+          (lineHtml, idx) =>
+            `<div class="artifact-code-line"><span class="artifact-code-ln">${idx + 1}</span><span class="artifact-code-src">${lineHtml || ' '}</span></div>`
+        )
+        .join('');
+    }
+
+    render() {
+      const artifact = this.getActiveArtifact();
+      if (!artifact) return;
+
+      const total = artifact.versions.length;
+      const idx = Math.min(total - 1, Math.max(0, artifact.activeVersionIndex || 0));
+      artifact.activeVersionIndex = idx;
+      const currentCode = artifact.versions[idx]?.code || '';
+
+      if (this.filenameEl) this.filenameEl.textContent = artifact.filename;
+      if (this.verLabelEl) this.verLabelEl.textContent = `${idx + 1}/${total}`;
+      if (this.prevVerBtn) this.prevVerBtn.disabled = idx <= 0;
+      if (this.nextVerBtn) this.nextVerBtn.disabled = idx >= total - 1;
+      if (this.footerMetaEl) {
+        this.footerMetaEl.textContent = `${artifact.displayLang || 'Code'} · Version ${idx + 1}`;
+      }
+
+      const isEditor = this.activeMode === 'editor';
+      this.tabEditorBtn?.classList.toggle('active', isEditor);
+      this.tabEditorBtn?.setAttribute('aria-selected', String(isEditor));
+      this.tabPreviewBtn?.classList.toggle('active', !isEditor);
+      this.tabPreviewBtn?.setAttribute('aria-selected', String(!isEditor));
+
+      this.editorViewEl?.classList.toggle('hidden', !isEditor);
+      this.previewViewEl?.classList.toggle('hidden', isEditor);
+      this.saveVerBtn?.classList.toggle('hidden', !(isEditor && this.isDirty));
+
+      if (isEditor) {
+        if (this.codeTextarea && !this.isDirty) {
+          this.codeTextarea.value = currentCode;
+        }
+        this._updateLineGutter(this.codeTextarea ? this.codeTextarea.value : currentCode);
+      } else {
+        const previewCode = this.isDirty && this.codeTextarea ? this.codeTextarea.value : currentCode;
+        this.codePreviewEl?.classList.add('hidden');
+        this.mdPreviewEl?.classList.add('hidden');
+        this.framePreviewEl?.classList.add('hidden');
+
+        if (artifact.lang === 'html' || artifact.lang === 'svg') {
+          if (this.framePreviewEl) {
+            this.framePreviewEl.classList.remove('hidden');
+            this.framePreviewEl.srcdoc =
+              artifact.lang === 'svg'
+                ? `<!DOCTYPE html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#111116;">${previewCode}</body></html>`
+                : previewCode;
+          }
+        } else if (artifact.lang === 'markdown') {
+          if (this.mdPreviewEl) {
+            this.mdPreviewEl.classList.remove('hidden');
+            renderMarkdownToElement(this.mdPreviewEl, previewCode);
+          }
+        } else {
+          this.codePreviewEl?.classList.remove('hidden');
+          this._renderCodePreview(previewCode, artifact.lang);
+        }
+      }
+    }
+  }
+
   // ========== 應用初始化 ==========
   document.addEventListener('DOMContentLoaded', function () {
     const live2dController = new Live2DController();
     const chatManager = new ChatManager();
     const projectManager = new ProjectManager(chatManager);
     const contextInspector = new ContextInspectorManager(chatManager);
+    const artifactManager = new ArtifactManager(chatManager);
     const fileManager = new FileManager();
     const memoryManager = new MemoryManager();
     const uiController = new UIController();
@@ -5088,6 +5752,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       chat: chatManager,
       projects: projectManager,
       contextInspector: contextInspector,
+      artifacts: artifactManager,
       file: fileManager,
       memory: memoryManager,
       ui: uiController,

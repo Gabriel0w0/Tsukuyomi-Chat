@@ -6049,3 +6049,512 @@ body.light-mode .ctx-progress-bar {
   font-size: 0.78rem;
   color: var(--text-tertiary);
 }
+
+/* ==================== Artifacts 獨立工作區面板 ==================== */
+#chat-view.view-section.active {
+  display: flex;
+  flex-direction: row;
+  min-width: 0;
+}
+
+#chat-view #chat-box {
+  min-width: 0;
+}
+
+/* 程式碼區塊標頭操作列（工作區 + 複製） */
+.code-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.code-artifact-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(158, 134, 255, 0.32);
+  background: rgba(158, 134, 255, 0.12);
+  color: #b69df8;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.code-artifact-btn:hover {
+  background: rgba(158, 134, 255, 0.24);
+  border-color: rgba(158, 134, 255, 0.55);
+  color: #e2d9ff;
+}
+
+body.light-mode .code-artifact-btn {
+  color: #6d4aff;
+}
+
+/* 右側獨立工作區容器 */
+.artifact-workspace-panel {
+  width: clamp(380px, 46%, 640px);
+  flex-shrink: 0;
+  height: 100%;
+  padding: 14px 16px 16px 8px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-primary);
+  animation: fadeIn 0.18s ease;
+}
+
+.artifact-workspace-panel.hidden,
+.artifact-editor-view.hidden,
+.artifact-preview-view.hidden,
+.artifact-code-preview.hidden,
+.artifact-md-preview.hidden,
+.artifact-preview-frame.hidden,
+.artifact-save-ver-btn.hidden {
+  display: none !important;
+}
+
+.artifact-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-secondary);
+  overflow: hidden;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+}
+
+.artifact-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
+.artifact-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  cursor: pointer;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-radius: 8px;
+  transition: background 0.15s ease;
+}
+
+.artifact-title-group:hover {
+  background: var(--bg-hover);
+}
+
+.artifact-code-icon {
+  color: #b69df8;
+  font-size: 0.92rem;
+  flex-shrink: 0;
+}
+
+.artifact-filename {
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.artifact-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.artifact-icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.9rem;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.artifact-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.artifact-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 18px 10px;
+  flex-shrink: 0;
+}
+
+.artifact-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.artifact-mode-tab {
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.artifact-mode-tab:hover {
+  color: var(--text-primary);
+}
+
+.artifact-mode-tab.active {
+  color: #b69df8;
+  font-weight: 600;
+}
+
+body.light-mode .artifact-mode-tab.active {
+  color: #6d4aff;
+}
+
+.artifact-version-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 0.86rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.artifact-ver-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.artifact-ver-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.artifact-ver-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.artifact-ver-label {
+  min-width: 28px;
+  text-align: center;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+/* 內容主區 */
+.artifact-body {
+  flex: 1;
+  min-height: 0;
+  padding: 2px 16px 8px;
+  display: flex;
+  flex-direction: column;
+}
+
+.artifact-editor-view,
+.artifact-preview-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: #0d0d12;
+  overflow: hidden;
+}
+
+body.light-mode .artifact-editor-view,
+body.light-mode .artifact-preview-view {
+  background: #f8f9fc;
+}
+
+.artifact-editor-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
+  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88rem;
+  line-height: 1.65;
+}
+
+.artifact-line-gutter {
+  margin: 0;
+  padding: 14px 12px 14px 14px;
+  min-width: 42px;
+  text-align: right;
+  color: rgba(255, 255, 255, 0.32);
+  background: transparent;
+  user-select: none;
+  overflow: hidden;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+body.light-mode .artifact-line-gutter {
+  color: rgba(24, 24, 34, 0.36);
+}
+
+.artifact-code-textarea {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 14px 16px 14px 4px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: #e6e4f2;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 2;
+  box-sizing: border-box;
+}
+
+body.light-mode .artifact-code-textarea {
+  color: #1f2328;
+}
+
+/* Preview：帶行號的語法高亮檢視（還原截圖風格） */
+.artifact-code-preview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 0;
+  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88rem;
+  line-height: 1.65;
+}
+
+.artifact-code-line {
+  display: flex;
+  align-items: flex-start;
+  padding: 0 16px 0 0;
+}
+
+.artifact-code-line:hover {
+  background: rgba(158, 134, 255, 0.06);
+}
+
+.artifact-code-ln {
+  min-width: 44px;
+  padding: 0 14px 0 10px;
+  text-align: right;
+  color: rgba(255, 255, 255, 0.32);
+  user-select: none;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+body.light-mode .artifact-code-ln {
+  color: rgba(24, 24, 34, 0.36);
+}
+
+.artifact-code-src {
+  flex: 1;
+  white-space: pre;
+  color: #e6e4f2;
+}
+
+body.light-mode .artifact-code-src {
+  color: #1f2328;
+}
+
+/* Preview：Markdown 與 HTML/SVG 沙盒 */
+.artifact-md-preview {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 20px;
+  color: var(--text-primary);
+  line-height: 1.7;
+}
+
+.artifact-preview-frame {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: #ffffff;
+}
+
+.artifact-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 18px 14px;
+  flex-shrink: 0;
+}
+
+.artifact-footer-meta {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.artifact-save-ver-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(158, 134, 255, 0.45);
+  background: rgba(158, 134, 255, 0.16);
+  color: #d6c8ff;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.artifact-save-ver-btn:hover {
+  background: rgba(158, 134, 255, 0.28);
+}
+
+@media (max-width: 1024px) {
+  .artifact-resizer {
+    display: none !important;
+  }
+
+  .artifact-workspace-panel {
+    position: fixed;
+    top: 56px;
+    right: 0;
+    bottom: 0;
+    width: min(94vw, 560px) !important;
+    z-index: 420;
+    padding: 10px;
+    box-shadow: -8px 0 32px rgba(0, 0, 0, 0.45);
+  }
+}
+
+/* 可拖曳分隔線 */
+.artifact-resizer {
+  width: 8px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  position: relative;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease;
+  user-select: none;
+  z-index: 20;
+}
+
+.artifact-resizer.hidden {
+  display: none !important;
+}
+
+.artifact-resizer::after {
+  content: "";
+  width: 3px;
+  height: 44px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition: background 0.15s ease, height 0.15s ease;
+}
+
+.artifact-resizer:hover::after,
+.artifact-resizer.dragging::after {
+  background: #b69df8;
+  height: 72px;
+}
+
+body.artifact-resizing {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+body.artifact-resizing .artifact-preview-frame {
+  pointer-events: none !important;
+}
+
+/* 全螢幕模式（避開頂部導覽列，確保標頭與按鈕不被遮擋） */
+.artifact-workspace-panel.fullscreen {
+  position: fixed !important;
+  top: calc(var(--topnav-height, 60px) + 8px) !important;
+  right: 14px !important;
+  bottom: 14px !important;
+  left: 14px !important;
+  width: auto !important;
+  height: auto !important;
+  max-width: none !important;
+  padding: 0 !important;
+  z-index: 650 !important;
+  background: transparent;
+}
+
+.artifact-workspace-panel.fullscreen .artifact-card {
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+}
+
+/* 底部操作列（儲存為新版本 + 傳送到對話） */
+.artifact-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.artifact-send-chat-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 9px;
+  border: none;
+  background: #b69df8;
+  color: #16141f;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+
+.artifact-send-chat-btn:hover {
+  background: #c8b6ff;
+  transform: translateY(-1px);
+}
