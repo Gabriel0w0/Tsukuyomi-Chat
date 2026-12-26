@@ -2246,7 +2246,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
         "id": "gemma4",
         "name": "Gemma 4",
         "icon": "fa-brands fa-google",
-        "description": "Google 最新世代開源多模態模型，支援深度思考、圖片理解與長上下文對話。",
+        "description": "新世代多模態模型，兼具深度推理、視覺理解與長上下文處理能力。",
         "badges": [
             {"label": "New", "variant": "new"},
             {"label": "Thinking", "variant": "thinking"},
@@ -2254,6 +2254,18 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
             {"label": "Recommended", "variant": "recommended"},
         ],
         "models": [
+            {
+                "repo_id": "mlx-community/gemma-4-e2b-it-4bit",
+                "name": "Gemma 4 E2B (4-bit)",
+                "est_size": "~3.6 GB",
+                "description": "輕量快速的多模態模型，支援深度思考與圖片理解。",
+                "badges": [
+                    {"label": "Thinking", "variant": "thinking"},
+                    {"label": "Vision", "variant": "vision"},
+                    {"label": "Fast", "variant": "fast"},
+                ],
+                "recommended_role": "chat",
+            },
             {
                 "repo_id": "mlx-community/gemma-4-e4b-it-4bit",
                 "name": "Gemma 4 E4B (4-bit)",
@@ -2266,40 +2278,31 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 ],
                 "recommended_role": "chat",
             },
+            {
+                "repo_id": "mlx-community/gemma-4-12B-it-4bit",
+                "name": "Gemma 4 12B (4-bit)",
+                "est_size": "~6.7 GB",
+                "description": "具備更強推理、程式與長文深度研究能力。",
+                "badges": [
+                    {"label": "New", "variant": "new"},
+                    {"label": "Thinking", "variant": "thinking"},
+                    {"label": "Vision", "variant": "vision"},
+                    {"label": "Best", "variant": "best"},
+                ],
+                "recommended_role": "research",
+            },
         ],
     },
     {
         "id": "gemma3",
         "name": "Gemma 3",
         "icon": "fa-brands fa-google",
-        "description": "穩定且成熟的多模態家族，從 1B 輔助模型到 12B 深度研究版本一應俱全。",
+        "description": "成熟且輕量的模型家族，適合日常對話、知識問答與輔助任務。",
         "badges": [
             {"label": "Vision", "variant": "vision"},
             {"label": "Recommended", "variant": "recommended"},
         ],
         "models": [
-            {
-                "repo_id": "mlx-community/gemma-3-4b-it-8bit",
-                "name": "Gemma 3 4B (8-bit)",
-                "est_size": "~4.6 GB",
-                "description": "快速回應日常問題，支援圖片辨識",
-                "badges": [
-                    {"label": "Vision", "variant": "vision"},
-                    {"label": "Recommended", "variant": "recommended"},
-                ],
-                "recommended_role": "chat",
-            },
-            {
-                "repo_id": "mlx-community/gemma-3-12b-it-4bit",
-                "name": "Gemma 3 12B (4-bit)",
-                "est_size": "~7.2 GB",
-                "description": "適合深度研究報告撰寫。",
-                "badges": [
-                    {"label": "Vision", "variant": "vision"},
-                    {"label": "Best", "variant": "best"},
-                ],
-                "recommended_role": "research",
-            },
             {
                 "repo_id": "mlx-community/gemma-3-1b-it-4bit",
                 "name": "Gemma 3 1B (4-bit)",
@@ -2310,13 +2313,35 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 ],
                 "recommended_role": "memory",
             },
+            {
+                "repo_id": "mlx-community/gemma-3-4b-it-8bit",
+                "name": "Gemma 3 4B (8-bit)",
+                "est_size": "~4.6 GB",
+                "description": "快速回應日常問題",
+                "badges": [
+                    {"label": "Vision", "variant": "vision"},
+                    {"label": "Recommended", "variant": "recommended"},
+                ],
+                "recommended_role": "chat",
+            },
+            {
+                "repo_id": "mlx-community/gemma-3-12b-it-4bit",
+                "name": "Gemma 3 12B (4-bit)",
+                "est_size": "~7.2 GB",
+                "description": "適合深度研究與報告撰寫。",
+                "badges": [
+                    {"label": "Vision", "variant": "vision"},
+                    {"label": "Best", "variant": "best"},
+                ],
+                "recommended_role": "research",
+            },
         ],
     },
     {
         "id": "qwen3",
         "name": "Qwen 3",
         "icon": "fa-solid fa-microchip",
-        "description": "中文與程式碼能力突出的開源思考模型家族，支援切換思考模式。",
+        "description": "兼顧中文理解與程式設計，支援彈性切換思考模式。",
         "badges": [
             {"label": "Thinking", "variant": "thinking"},
             {"label": "Fast", "variant": "fast"},
@@ -2326,7 +2351,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "repo_id": "mlx-community/Qwen3-4B-4bit",
                 "name": "Qwen 3 4B (4-bit)",
                 "est_size": "~2.5 GB",
-                "description": "回應迅速、中文語氣自然，適合日常問答與程式碼輔助。",
+                "description": "適合日常問答與程式碼輔助。",
                 "badges": [
                     {"label": "Thinking", "variant": "thinking"},
                     {"label": "Fast", "variant": "fast"},
@@ -2343,6 +2368,63 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                     {"label": "Best", "variant": "best"},
                 ],
                 "recommended_role": "research",
+            },
+        ],
+    },
+    {
+        "id": "ministral3",
+        "name": "Ministral 3",
+        "icon": "fa-solid fa-microchip",
+        "description": "專為端側部署設計的多模態模型，兼顧推論效率與長上下文理解。",
+        "badges": [
+            {"label": "New", "variant": "new"},
+            {"label": "Vision", "variant": "vision"},
+            {"label": "Fast", "variant": "fast"},
+        ],
+        "models": [
+            {
+                "repo_id": "mlx-community/Ministral-3-3B-Instruct-2512-4bit",
+                "name": "Ministral 3 3B Instruct (4-bit)",
+                "est_size": "~2.5 GB",
+                "description": "輕量多模態指令模型，支援圖片理解與長上下文日常對話。",
+                "badges": [
+                    {"label": "Vision", "variant": "vision"},
+                    {"label": "Fast", "variant": "fast"},
+                ],
+                "recommended_role": "chat",
+            },
+            {
+                "repo_id": "mlx-community/Ministral-3-3B-Reasoning-2512-4bit",
+                "name": "Ministral 3 3B Reasoning (4-bit)",
+                "est_size": "~2.5 GB",
+                "description": "為邏輯、數學與多步驟深度思考強化的視覺推理模型。",
+                "badges": [
+                    {"label": "Thinking", "variant": "thinking"},
+                    {"label": "Vision", "variant": "vision"},
+                    {"label": "Fast", "variant": "fast"},
+                ],
+                "recommended_role": "chat",
+            },
+        ],
+    },
+    {
+        "id": "phi4",
+        "name": "Phi 4",
+        "icon": "fa-brands fa-microsoft",
+        "description": "著重知識理解、數學與邏輯推理的小型語言模型家族。",
+        "badges": [
+            {"label": "Fast", "variant": "fast"},
+        ],
+        "models": [
+            {
+                "repo_id": "mlx-community/Phi-4-mini-instruct-4bit",
+                "name": "Phi-4 Mini Instruct (4-bit)",
+                "est_size": "~2.2 GB",
+                "description": "純文字模型，反應快速且擅長指令遵循與程式邏輯。",
+                "badges": [
+                    {"label": "Fast", "variant": "fast"},
+                ],
+                "recommended_role": "chat",
             },
         ],
     },

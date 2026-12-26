@@ -33,7 +33,7 @@ STOP_STRINGS = ("<end_of_turn>", "<turn|>", "<eos>", "<|eot_id|>", "<|im_end|>",
 # 視覺能力名稱規則（1B 明確排除，4B+ / Gemma 4 / 常見 VLM 納入）
 _TEXT_ONLY_PATTERN = re.compile(r"gemma[-_]?3[-_]?1b", re.IGNORECASE)
 _VISION_NAME_PATTERN = re.compile(
-    r"(gemma[-_]?3[-_]?(4b|12b|27b)|gemma[-_]?3n|gemma[-_]?4|"
+    r"(gemma[-_]?3[-_]?(4b|12b|27b)|gemma[-_]?3n|gemma[-_]?4|ministral[-_]?3|"
     r"qwen[\d.]*[-_]?vl|llama[-_]?3\.2[-_]?(11b|90b)[-_]?vision|"
     r"llava|pixtral|paligemma|minicpm[-_]?v|internvl|smolvlm|moondream|[-_]vl\b|vision)",
     re.IGNORECASE,
@@ -140,7 +140,12 @@ MLX_TO_HF_MAP = {
     "mlx-community/gemma-3-4b-it-8bit": "unsloth/gemma-3-4b-it-bnb-4bit",
     "mlx-community/gemma-3-4b-it-4bit": "unsloth/gemma-3-4b-it-bnb-4bit",
     "mlx-community/gemma-3-12b-it-4bit": "unsloth/gemma-3-12b-it-bnb-4bit",
+    "mlx-community/gemma-4-e2b-it-4bit": "google/gemma-4-E2B-it",
     "mlx-community/gemma-4-e4b-it-4bit": "google/gemma-4-E4B-it",
+    "mlx-community/gemma-4-12B-it-4bit": "google/gemma-4-12B-it",
+    "mlx-community/Ministral-3-3B-Instruct-2512-4bit": "mistralai/Ministral-3-3B-Instruct-2512",
+    "mlx-community/Ministral-3-3B-Reasoning-2512-4bit": "mistralai/Ministral-3-3B-Reasoning-2512",
+    "mlx-community/Phi-4-mini-instruct-4bit": "microsoft/Phi-4-mini-instruct",
 }
 
 
