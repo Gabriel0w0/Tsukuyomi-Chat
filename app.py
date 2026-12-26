@@ -2246,7 +2246,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
         "id": "gemma4",
         "name": "Gemma 4",
         "icon": "fa-brands fa-google",
-        "description": "新世代多模態模型，兼具深度推理、視覺理解與長上下文處理能力。",
+        "description": "新世代多模態模型，兼具深度推理、視覺理解與長上下文處理能力",
         "badges": [
             {"label": "New", "variant": "new"},
             {"label": "Thinking", "variant": "thinking"},
@@ -2258,7 +2258,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "repo_id": "mlx-community/gemma-4-e2b-it-4bit",
                 "name": "Gemma 4 E2B (4-bit)",
                 "est_size": "~3.6 GB",
-                "description": "輕量快速的多模態模型，支援深度思考與圖片理解。",
+                "description": "輕量快速的多模態模型，支援深度思考與圖片理解",
                 "badges": [
                     {"label": "Thinking", "variant": "thinking"},
                     {"label": "Vision", "variant": "vision"},
@@ -2270,7 +2270,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "repo_id": "mlx-community/gemma-4-e4b-it-4bit",
                 "name": "Gemma 4 E4B (4-bit)",
                 "est_size": "~4.8 GB",
-                "description": "兼顧速度、視覺理解與深度思考的推薦模型。",
+                "description": "協助解決複雜任務",
                 "badges": [
                     {"label": "Thinking", "variant": "thinking"},
                     {"label": "Vision", "variant": "vision"},
@@ -2282,7 +2282,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "repo_id": "mlx-community/gemma-4-12B-it-4bit",
                 "name": "Gemma 4 12B (4-bit)",
                 "est_size": "~6.7 GB",
-                "description": "具備更強推理、程式與長文深度研究能力。",
+                "description": "具備更強推理、程式與長文深度研究能力",
                 "badges": [
                     {"label": "New", "variant": "new"},
                     {"label": "Thinking", "variant": "thinking"},
@@ -2297,7 +2297,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
         "id": "gemma3",
         "name": "Gemma 3",
         "icon": "fa-brands fa-google",
-        "description": "成熟且輕量的模型家族，適合日常對話、知識問答與輔助任務。",
+        "description": "成熟且輕量的模型家族，適合日常對話、知識問答與輔助任務",
         "badges": [
             {"label": "Vision", "variant": "vision"},
             {"label": "Recommended", "variant": "recommended"},
@@ -2307,7 +2307,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "repo_id": "mlx-community/gemma-3-1b-it-4bit",
                 "name": "Gemma 3 1B (4-bit)",
                 "est_size": "~0.8 GB",
-                "description": "輕量純文字模型。",
+                "description": "輕量純文字模型",
                 "badges": [
                     {"label": "Fast", "variant": "fast"},
                 ],
@@ -2328,7 +2328,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "repo_id": "mlx-community/gemma-3-12b-it-4bit",
                 "name": "Gemma 3 12B (4-bit)",
                 "est_size": "~7.2 GB",
-                "description": "適合深度研究與報告撰寫。",
+                "description": "適合深度研究與報告撰寫",
                 "badges": [
                     {"label": "Vision", "variant": "vision"},
                     {"label": "Best", "variant": "best"},
@@ -2341,7 +2341,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
         "id": "qwen3",
         "name": "Qwen 3",
         "icon": "fa-solid fa-microchip",
-        "description": "兼顧中文理解與程式設計，支援彈性切換思考模式。",
+        "description": "兼顧中文理解與程式設計，支援彈性切換思考模式",
         "badges": [
             {"label": "Thinking", "variant": "thinking"},
             {"label": "Fast", "variant": "fast"},
@@ -2351,7 +2351,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "repo_id": "mlx-community/Qwen3-4B-4bit",
                 "name": "Qwen 3 4B (4-bit)",
                 "est_size": "~2.5 GB",
-                "description": "適合日常問答與程式碼輔助。",
+                "description": "適合日常問答與程式碼輔助",
                 "badges": [
                     {"label": "Thinking", "variant": "thinking"},
                     {"label": "Fast", "variant": "fast"},
@@ -2362,7 +2362,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "repo_id": "mlx-community/Qwen3-8B-4bit",
                 "name": "Qwen 3 8B (4-bit)",
                 "est_size": "~4.9 GB",
-                "description": "更強的中文推理與長文整合能力，適合研究與技術解析。",
+                "description": "更強的中文推理與長文整合能力，適合研究與技術解析",
                 "badges": [
                     {"label": "Thinking", "variant": "thinking"},
                     {"label": "Best", "variant": "best"},
@@ -2375,7 +2375,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
         "id": "ministral3",
         "name": "Ministral 3",
         "icon": "fa-solid fa-microchip",
-        "description": "專為端側部署設計的多模態模型，兼顧推論效率與長上下文理解。",
+        "description": "專為端側部署設計的多模態模型，兼顧推論效率與長上下文理解",
         "badges": [
             {"label": "New", "variant": "new"},
             {"label": "Vision", "variant": "vision"},
@@ -2386,7 +2386,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "repo_id": "mlx-community/Ministral-3-3B-Instruct-2512-4bit",
                 "name": "Ministral 3 3B Instruct (4-bit)",
                 "est_size": "~2.5 GB",
-                "description": "輕量多模態指令模型，支援圖片理解與長上下文日常對話。",
+                "description": "輕量多模態指令模型，支援圖片理解與長上下文日常對話",
                 "badges": [
                     {"label": "Vision", "variant": "vision"},
                     {"label": "Fast", "variant": "fast"},
@@ -2397,7 +2397,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "repo_id": "mlx-community/Ministral-3-3B-Reasoning-2512-4bit",
                 "name": "Ministral 3 3B Reasoning (4-bit)",
                 "est_size": "~2.5 GB",
-                "description": "為邏輯、數學與多步驟深度思考強化的視覺推理模型。",
+                "description": "為邏輯、數學與多步驟深度思考強化的視覺推理模型",
                 "badges": [
                     {"label": "Thinking", "variant": "thinking"},
                     {"label": "Vision", "variant": "vision"},
@@ -2411,7 +2411,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
         "id": "phi4",
         "name": "Phi 4",
         "icon": "fa-brands fa-microsoft",
-        "description": "著重知識理解、數學與邏輯推理的小型語言模型家族。",
+        "description": "著重知識理解、數學與邏輯推理的小型語言模型家族",
         "badges": [
             {"label": "Fast", "variant": "fast"},
         ],
@@ -2420,7 +2420,7 @@ MODEL_CATALOG_FAMILIES: List[Dict[str, Any]] = [
                 "repo_id": "mlx-community/Phi-4-mini-instruct-4bit",
                 "name": "Phi-4 Mini Instruct (4-bit)",
                 "est_size": "~2.2 GB",
-                "description": "純文字模型，反應快速且擅長指令遵循與程式邏輯。",
+                "description": "純文字模型，反應快速且擅長指令遵循與程式邏輯",
                 "badges": [
                     {"label": "Fast", "variant": "fast"},
                 ],
@@ -2507,67 +2507,160 @@ def _run_model_download_job(job_id: str, repo_id: str) -> None:
     byte_bars: Dict[int, List[int]] = {}
     bar_lock = threading.Lock()
 
-    class _TrackerTqdm:
-        """相容 tqdm 介面的輕量進度追蹤器，回報已下載位元組比例"""
+    _BaseTqdm: Any = None
+    try:
+        from huggingface_hub.utils.tqdm import tqdm as _hf_tqdm_cls
+        if isinstance(_hf_tqdm_cls, type):
+            _BaseTqdm = _hf_tqdm_cls
+    except Exception:
+        pass
+    if _BaseTqdm is None:
+        try:
+            from tqdm.auto import tqdm as _auto_tqdm_cls
+            if isinstance(_auto_tqdm_cls, type):
+                _BaseTqdm = _auto_tqdm_cls
+        except Exception:
+            pass
+
+    if _BaseTqdm is None:
+        class _FallbackTqdmBase:
+            def __init__(self, iterable=None, *args, total=None, unit="", initial=0, **kwargs):
+                self.iterable = iterable
+                self.total = int(total) if total else 0
+                self.n = int(initial) if initial else 0
+                self.unit = str(unit or "")
+                self.disable = True
+
+            def __iter__(self):
+                if self.iterable is None:
+                    return iter(())
+                for item in self.iterable:
+                    yield item
+                    self.update(1)
+
+            def update(self, n=1):
+                self.n += int(n) if n else 0
+
+            def refresh(self, *args, **kwargs):
+                return True
+
+            def reset(self, total=None):
+                self.n = 0
+                if total is not None:
+                    self.total = int(total)
+
+            def clear(self, *args, **kwargs):
+                pass
+
+            def display(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+            def unpause(self):
+                pass
+
+            def moveto(self, n):
+                pass
+
+            def set_description(self, *args, **kwargs):
+                pass
+
+            def set_description_str(self, *args, **kwargs):
+                pass
+
+            def set_postfix(self, *args, **kwargs):
+                pass
+
+            def set_postfix_str(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+            @classmethod
+            def write(cls, *args, **kwargs):
+                pass
+
+            @classmethod
+            def get_lock(cls):
+                return bar_lock
+
+            @classmethod
+            def set_lock(cls, lock):
+                pass
+
+        _BaseTqdm = _FallbackTqdmBase
+
+    class _TrackerTqdm(_BaseTqdm):
+        """完整相容 huggingface_hub / tqdm 介面的進度追蹤器，回報已下載位元組比例"""
         _next_id = 0
 
-        def __init__(self, iterable=None, *args, total=None, unit=None, **kwargs):
-            self.iterable = iterable
-            self.total = int(total) if total else 0
-            self.n = 0
-            self.unit = str(unit or "")
+        def __init__(self, *args, **kwargs):
+            self._tracked_unit = str(kwargs.get("unit") or "")
+            raw_total = kwargs.get("total")
+            self._tracked_total = int(raw_total) if raw_total else 0
+            raw_initial = kwargs.get("initial")
+            self._tracked_n = int(raw_initial) if raw_initial else 0
+
+            # 避免背景下載執行緒在終端機輸出大量進度條，並相容非 hf_tqdm 的 name 參數
+            init_kwargs = dict(kwargs)
+            init_kwargs["disable"] = True
+            if "name" in init_kwargs and getattr(_BaseTqdm, "__module__", "").startswith("tqdm"):
+                init_kwargs.pop("name", None)
+
+            super().__init__(*args, **init_kwargs)
+
             with bar_lock:
                 _TrackerTqdm._next_id += 1
                 self._id = _TrackerTqdm._next_id
-                # 追蹤位元組級進度條（huggingface_hub 檔案下載使用 unit='B'）
-                if self.unit.upper().startswith("B") and self.total > 0:
-                    byte_bars[self._id] = [0, self.total]
+            if self._tracked_n > 0:
+                self._sync_progress(from_update=True)
 
-        def __iter__(self):
-            if self.iterable is None:
-                return iter(())
-            for item in self.iterable:
-                yield item
-                self.update(1)
+        def _sync_progress(self, from_update: bool = False):
+            unit = str(getattr(self, "unit", "") or self._tracked_unit)
+            raw_total = getattr(self, "total", None)
+            cur_total = int(raw_total) if raw_total else self._tracked_total
+            cur_n = max(self._tracked_n, int(getattr(self, "n", 0) or 0))
+            if not unit.upper().startswith("B") or cur_total <= 0:
+                return
+            with bar_lock:
+                if not from_update and self._id not in byte_bars and cur_n <= 0:
+                    return
+                byte_bars[self._id] = [min(cur_n, cur_total), cur_total]
+                dl = sum(v[0] for v in byte_bars.values())
+                tot = sum(v[1] for v in byte_bars.values())
+                pct = int(min(99, round(dl * 100 / tot))) if tot > 0 else 0
+                with MODEL_DOWNLOAD_LOCK:
+                    job = MODEL_DOWNLOAD_JOBS.get(job_id)
+                    if job:
+                        job["downloaded_bytes"] = dl
+                        job["total_bytes"] = tot
+                        job["progress"] = pct
+                        job["message"] = f"正在下載 {repo_id} ({pct}%)"
 
         def update(self, n=1):
-            self.n += int(n or 0)
-            with bar_lock:
-                if self._id in byte_bars:
-                    byte_bars[self._id][0] = min(self.n, byte_bars[self._id][1])
-                    dl = sum(v[0] for v in byte_bars.values())
-                    tot = sum(v[1] for v in byte_bars.values())
-                    pct = int(min(99, round(dl * 100 / tot))) if tot > 0 else 0
-                    with MODEL_DOWNLOAD_LOCK:
-                        job = MODEL_DOWNLOAD_JOBS.get(job_id)
-                        if job:
-                            job["downloaded_bytes"] = dl
-                            job["total_bytes"] = tot
-                            job["progress"] = pct
-                            job["message"] = f"正在下載 {repo_id} ({pct}%)"
+            inc = int(n) if n else 0
+            self._tracked_n += inc
+            self.n = self._tracked_n
+            self._sync_progress(from_update=True)
+            return super().update(n)
 
-        def close(self):
-            pass
+        def refresh(self, *args, **kwargs):
+            self._sync_progress(from_update=False)
+            return super().refresh(*args, **kwargs)
 
-        def set_description(self, *args, **kwargs):
-            pass
-
-        def set_postfix(self, *args, **kwargs):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            self.close()
-
-        @classmethod
-        def get_lock(cls):
-            return bar_lock
-
-        @classmethod
-        def set_lock(cls, lock):
-            pass
+        def reset(self, total=None):
+            self._tracked_n = 0
+            if total is not None:
+                self._tracked_total = int(total)
+            res = super().reset(total=total)
+            self._sync_progress(from_update=False)
+            return res
 
     try:
         logger.info(f"[ModelManager] 開始下載模型: {repo_id} (job={job_id})")
