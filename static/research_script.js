@@ -1686,6 +1686,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
         window.app?.projects?.syncProjectBannerForRoom?.(this.data[this.currentRoom] || null);
         this.renderMessages();
       }
+      window.app?.contextInspector?.scheduleRefresh?.(150);
     }
 
     getActiveMessages() {
@@ -1710,6 +1711,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       });
       window.app?.projects?.syncProjectBannerForRoom?.(roomObj);
       this.renderMessages();
+      window.app?.contextInspector?.scheduleRefresh?.(150);
     }
 
     isNearBottom(threshold = 80) {
@@ -2350,7 +2352,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       }
       if (this.sendBtn) {
         this.sendBtn.disabled = false;
-        this.sendBtn.classList.remove('send-btn-loading', 'send-btn-stop');
+        this.sendBtn.classList.remove('send-btn-loading', 'send-btn-stop', 'generating');
         this.sendBtn.title = '送出';
         this.sendBtn.innerHTML = '<i class="fas fa-paper-plane"></i>';
       }
@@ -2429,6 +2431,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
         if (event.type === 'meta') {
           if (event.search_warning) {
             showToast(event.search_warning, 'warning', 4000);
+          }
+          if (event.context_usage) {
+            window.app?.contextInspector?.applyUsage?.(event.context_usage, '本次對話實測');
           }
           finalSources = event.sources || [];
           const sourcesDiv = createSourcesElement(finalSources);
@@ -3622,11 +3627,18 @@ function updateChatModelBadge(modelName, syncVision = true) {
         this.filePanel?.classList.toggle('collapsed');
       });
 
+      document.getElementById('quickRagPanelBtn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.closeQuickMenu();
+        this.filePanel?.classList.toggle('collapsed');
+      });
+
       // 5. 點擊畫面空白處時：自動收合快速選單與展開中的 Local RAG 面板
       document.addEventListener('click', (e) => {
         const clickedInsideMenu =
           e.target.closest('.attach-menu-wrapper') ||
           e.target.closest('#toggleFilePanel') ||
+          e.target.closest('#quickRagPanelBtn') ||
           e.target.closest('#researchFilePanelBtn');
         const clickedInsidePanel = this.filePanel && this.filePanel.contains(e.target);
 
@@ -4856,11 +4868,185 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
   }
 
+  // ========== Context Window Inspector 管理器 ==========
+  class ContextInspectorManager {
+    constructor(chatManager) {
+      this.chatManager = chatManager;
+      this.circumference = 2 * Math.PI * 10.5;
+      this.refreshTimer = null;
+      this.lastUsage = null;
+      this.isOpen = false;
+
+      this.btn = document.getElementById('contextInspectorBtn');
+      this.ringProgress = document.getElementById('contextRingProgress');
+      this.ringPctLabel = document.getElementById('contextRingPctLabel');
+      this.popover = document.getElementById('contextInspectorPopover');
+      this.statusEl = document.getElementById('ctxInspectorStatus');
+      this.usedEl = document.getElementById('ctxUsedTokens');
+      this.maxEl = document.getElementById('ctxMaxTokens');
+      this.pctEl = document.getElementById('ctxUsagePercent');
+      this.modelNameEl = document.getElementById('ctxModelName');
+
+      this.bars = {
+        system: document.getElementById('ctxBarSystem'),
+        history: document.getElementById('ctxBarHistory'),
+        memory: document.getElementById('ctxBarMemory'),
+        rag: document.getElementById('ctxBarRag'),
+        current: document.getElementById('ctxBarCurrent')
+      };
+
+      this.vals = {
+        system: document.getElementById('ctxValSystem'),
+        history: document.getElementById('ctxValHistory'),
+        memory: document.getElementById('ctxValMemory'),
+        rag: document.getElementById('ctxValRag'),
+        current: document.getElementById('ctxValCurrent'),
+        remaining: document.getElementById('ctxValRemaining')
+      };
+
+      this.initEvents();
+      this.scheduleRefresh(450);
+    }
+
+    initEvents() {
+      this.btn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const nextOpen = !this.isOpen;
+        this.setOpen(nextOpen);
+        if (nextOpen) {
+          this.refresh('即時檢視');
+        }
+      });
+
+      this.popover?.addEventListener('click', (e) => e.stopPropagation());
+
+      document.addEventListener('click', () => {
+        if (this.isOpen) this.setOpen(false);
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && this.isOpen) {
+          this.setOpen(false);
+        }
+      });
+
+      this.chatManager?.chatInput?.addEventListener('input', () => {
+        this.scheduleRefresh(450);
+      });
+    }
+
+    setOpen(open) {
+      this.isOpen = Boolean(open);
+      this.popover?.classList.toggle('hidden', !this.isOpen);
+      this.btn?.classList.toggle('active', this.isOpen);
+      this.btn?.setAttribute('aria-expanded', String(this.isOpen));
+    }
+
+    scheduleRefresh(delayMs = 300) {
+      if (this.refreshTimer) clearTimeout(this.refreshTimer);
+      this.refreshTimer = setTimeout(() => {
+        this.refreshTimer = null;
+        this.refresh('即時監控');
+      }, delayMs);
+    }
+
+    _fmt(num) {
+      return Number(num || 0).toLocaleString('en-US');
+    }
+
+    applyUsage(usage, statusLabel = '即時監控') {
+      if (!usage || !usage.breakdown) return;
+      this.lastUsage = usage;
+
+      const maxTokens = Math.max(1, Number(usage.max_tokens || 8192));
+      const usedTokens = Math.max(0, Number(usage.used_tokens || 0));
+      const pct = Math.min(100, Math.max(0, Number(usage.usage_percent || 0)));
+      const b = usage.breakdown;
+
+      // 更新圓形進度環與右側百分比
+      if (this.ringProgress) {
+        const offset = this.circumference * (1 - pct / 100);
+        this.ringProgress.style.strokeDasharray = `${this.circumference.toFixed(2)}`;
+        this.ringProgress.style.strokeDashoffset = `${offset.toFixed(2)}`;
+        this.ringProgress.classList.toggle('warn', pct >= 75 && pct < 90);
+        this.ringProgress.classList.toggle('danger', pct >= 90);
+      }
+      if (this.ringPctLabel) {
+        this.ringPctLabel.textContent = `${Math.round(pct)}%`;
+      }
+
+      if (this.btn) {
+        this.btn.title = `Context Window: ${this._fmt(usedTokens)} / ${this._fmt(maxTokens)} tokens (${pct.toFixed(1)}%)`;
+      }
+
+      if (this.statusEl) this.statusEl.textContent = statusLabel;
+      if (this.usedEl) this.usedEl.textContent = this._fmt(usedTokens);
+      if (this.maxEl) this.maxEl.textContent = this._fmt(maxTokens);
+      if (this.pctEl) this.pctEl.textContent = `${pct.toFixed(1)}%`;
+      if (this.modelNameEl) this.modelNameEl.textContent = usage.model_name || 'Local LLM';
+
+      const pctOf = (val) => `${Math.min(100, Math.max(0, (Number(val || 0) / maxTokens) * 100)).toFixed(2)}%`;
+      if (this.bars.system) this.bars.system.style.width = pctOf(b.system_prompt);
+      if (this.bars.history) this.bars.history.style.width = pctOf(b.chat_history);
+      if (this.bars.memory) this.bars.memory.style.width = pctOf(b.long_term_memory);
+      if (this.bars.rag) this.bars.rag.style.width = pctOf(b.retrieved_docs);
+      if (this.bars.current) this.bars.current.style.width = pctOf(b.current_message);
+
+      if (this.vals.system) this.vals.system.textContent = this._fmt(b.system_prompt);
+      if (this.vals.history) this.vals.history.textContent = this._fmt(b.chat_history);
+      if (this.vals.memory) this.vals.memory.textContent = this._fmt(b.long_term_memory);
+      if (this.vals.rag) this.vals.rag.textContent = this._fmt(b.retrieved_docs);
+      if (this.vals.current) this.vals.current.textContent = this._fmt(b.current_message);
+      if (this.vals.remaining) this.vals.remaining.textContent = this._fmt(b.remaining_context);
+    }
+
+    async refresh(statusLabel = '即時監控') {
+      if (!this.chatManager) return;
+      try {
+        const isTemp = Boolean(this.chatManager.isTemporaryChat);
+        const currentRoom = this.chatManager.currentRoom || '';
+        const roomObj = !isTemp ? this.chatManager.data?.[currentRoom] : null;
+        const projectId = roomObj?.projectId || null;
+        const draftMsg = (this.chatManager.chatInput?.value || '').trim();
+        const activeMessages = this.chatManager.getActiveMessages?.() || [];
+        const historyPairs = !isTemp && typeof this.chatManager._buildPriorHistoryPairs === 'function'
+          ? this.chatManager._buildPriorHistoryPairs(activeMessages)
+          : [];
+
+        const fileMgr = window.app?.file;
+        const activeFiles = fileMgr?.getActiveFiles
+          ? fileMgr.getActiveFiles()
+          : (fileMgr?.files?.map(f => f.name) || []);
+
+        const res = await fetch('/api/context/inspect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            room_id: isTemp ? '__temporary__' : currentRoom,
+            project_id: projectId,
+            temporary: isTemp,
+            draft_message: draftMsg,
+            history_override: historyPairs,
+            active_files: activeFiles
+          })
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.context_usage) {
+          this.applyUsage(data.context_usage, statusLabel);
+        }
+      } catch (err) {
+        console.debug('Context Inspector 更新略過:', err);
+      }
+    }
+  }
+
   // ========== 應用初始化 ==========
   document.addEventListener('DOMContentLoaded', function () {
     const live2dController = new Live2DController();
     const chatManager = new ChatManager();
     const projectManager = new ProjectManager(chatManager);
+    const contextInspector = new ContextInspectorManager(chatManager);
     const fileManager = new FileManager();
     const memoryManager = new MemoryManager();
     const uiController = new UIController();
@@ -4901,6 +5087,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       live2d: live2dController,
       chat: chatManager,
       projects: projectManager,
+      contextInspector: contextInspector,
       file: fileManager,
       memory: memoryManager,
       ui: uiController,

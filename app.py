@@ -14,7 +14,7 @@ import asyncio
 import sqlite3
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any, Tuple
 from contextlib import asynccontextmanager, contextmanager
 
@@ -1066,6 +1066,114 @@ def _count_tokens_safe(model_obj: Any, text: str) -> int:
     return max(1, int(cjk_chars * 1.2 + other_words))
 
 
+_CONTEXT_WINDOW_CACHE: Dict[str, int] = {}
+
+
+def _resolve_model_context_window(model_obj: Any, model_id: str) -> int:
+    """從本機 config.json 或 tokenizer 取得模型最大 Context Window Token 數（不聯網）"""
+    key = (model_id or "").strip()
+    if key and key in _CONTEXT_WINDOW_CACHE:
+        return _CONTEXT_WINDOW_CACHE[key]
+
+    resolved_val: Optional[int] = None
+    if key:
+        try:
+            from mlx_engine import _read_local_hub_text
+            repo = _resolve_repo_for_current_backend(key)
+            cfg_raw = _read_local_hub_text(repo, "config.json") or _read_local_hub_text(key, "config.json")
+            if cfg_raw:
+                cfg = json.loads(cfg_raw)
+                text_cfg = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else {}
+                for candidate in (
+                    text_cfg.get("max_position_embeddings"),
+                    cfg.get("max_position_embeddings"),
+                    text_cfg.get("max_seq_len"),
+                    cfg.get("max_seq_len"),
+                    cfg.get("n_positions"),
+                ):
+                    if isinstance(candidate, int) and 1024 <= candidate <= 1_048_576:
+                        resolved_val = candidate
+                        break
+        except Exception:
+            pass
+
+    if resolved_val is None and model_obj is not None:
+        try:
+            tok = getattr(model_obj, "tokenizer", None)
+            if tok is None:
+                proc = getattr(model_obj, "processor", None)
+                tok = getattr(proc, "tokenizer", None)
+            raw_tok = getattr(tok, "_tokenizer", tok)
+            max_len = getattr(raw_tok, "model_max_length", None)
+            if isinstance(max_len, int) and 1024 <= max_len <= 1_048_576:
+                resolved_val = max_len
+        except Exception:
+            pass
+
+    if resolved_val is None:
+        low = key.lower()
+        if "gemma-4" in low or "gemma-3" in low or "qwen3" in low or "qwen2.5" in low:
+            resolved_val = 32768
+        else:
+            resolved_val = 8192
+
+    if key:
+        _CONTEXT_WINDOW_CACHE[key] = resolved_val
+    return resolved_val
+
+
+def _build_context_usage(
+    model_obj: Any,
+    model_id: str,
+    system_prompt: str,
+    memory_prompt: str,
+    history: List[Dict[str, str]],
+    max_memory: int,
+    retrieved_context: str,
+    current_message: str,
+) -> Dict[str, Any]:
+    """計算系統提示詞、歷史對話、長期記憶、RAG 文件與當前輸入各自占用的 Context Token"""
+    mem_tokens = _count_tokens_safe(model_obj, memory_prompt) if memory_prompt else 0
+    full_sys_tokens = _count_tokens_safe(model_obj, system_prompt) if system_prompt else 0
+    sys_tokens = max(0, full_sys_tokens - mem_tokens)
+
+    hist_slice = (history or [])[-max(1, int(max_memory or MAX_MEMORY)):]
+    hist_parts: List[str] = []
+    for turn in hist_slice:
+        u_txt = str(turn.get("user") or "")
+        b_txt = str(turn.get("bot") or "")
+        if u_txt:
+            hist_parts.append(u_txt)
+        if b_txt:
+            hist_parts.append(b_txt)
+    hist_tokens = _count_tokens_safe(model_obj, "\n".join(hist_parts)) if hist_parts else 0
+
+    rag_tokens = _count_tokens_safe(model_obj, retrieved_context) if retrieved_context else 0
+    cur_tokens = _count_tokens_safe(model_obj, current_message) if current_message else 0
+
+    used_tokens = sys_tokens + hist_tokens + mem_tokens + rag_tokens + cur_tokens
+    max_tokens = _resolve_model_context_window(model_obj, model_id)
+    remaining_tokens = max(0, max_tokens - used_tokens)
+    usage_percent = round(min(100.0, (used_tokens / max(1, max_tokens)) * 100.0), 1)
+
+    return {
+        "model_name": _format_model_display_name(model_id),
+        "raw_model": model_id,
+        "max_tokens": max_tokens,
+        "used_tokens": used_tokens,
+        "remaining_tokens": remaining_tokens,
+        "usage_percent": usage_percent,
+        "breakdown": {
+            "system_prompt": sys_tokens,
+            "chat_history": hist_tokens,
+            "long_term_memory": mem_tokens,
+            "retrieved_docs": rag_tokens,
+            "current_message": cur_tokens,
+            "remaining_context": remaining_tokens,
+        },
+    }
+
+
 async def call_llm(
     messages: list,
     images: Optional[List[str]] = None,
@@ -1199,6 +1307,7 @@ class _PreparedChatTurn:
     max_memory: int
     max_facts_per_user: int
     memory_scope_id: str = ""
+    context_usage: Dict[str, Any] = field(default_factory=dict)
 
 
 async def _prepare_chat_turn(
@@ -1403,6 +1512,7 @@ async def _prepare_chat_turn(
                 "3. Strictly maintain Tsukuyomi's maid persona and ensure your response starts immediately with the [emotion:tag] format!"
             )
 
+    joined_ctx = ""
     if context_blocks:
         joined_ctx = "\n\n".join(context_blocks)
         q_label = "[User's Question]" if is_override_persona else "[Master's Question]"
@@ -1411,6 +1521,22 @@ async def _prepare_chat_turn(
         llm_user_input = user_message
 
     messages = build_chat_messages(history, llm_user_input, system_prompt, max_memory=req_max_memory)
+
+    memory_prompt_for_stats = (
+        ""
+        if is_temporary
+        else MemorySystemManager.format_memories_for_prompt(retrieved_memories)
+    )
+    context_usage = _build_context_usage(
+        model_obj=active_model,
+        model_id=active_model.model_name_or_path,
+        system_prompt=system_prompt,
+        memory_prompt=memory_prompt_for_stats,
+        history=history,
+        max_memory=req_max_memory,
+        retrieved_context=joined_ctx,
+        current_message=user_message,
+    )
 
     enable_thinking = _resolve_enable_thinking(
         payload.thinking_level,
@@ -1439,6 +1565,7 @@ async def _prepare_chat_turn(
         max_memory=req_max_memory,
         max_facts_per_user=req_max_facts,
         memory_scope_id=memory_scope_id,
+        context_usage=context_usage,
     )
     return prepared, None, 200
 
@@ -1502,6 +1629,7 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
             "intimacy_change": total_change,
             "sources": turn.all_sources,
             "search_warning": turn.search_warning,
+            "context_usage": turn.context_usage,
         }
     )
 
@@ -1523,6 +1651,7 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
             "type": "meta",
             "sources": turn.all_sources,
             "search_warning": turn.search_warning,
+            "context_usage": turn.context_usage,
         }, ensure_ascii=False) + "\n"
 
         loop = asyncio.get_running_loop()
@@ -2854,3 +2983,113 @@ async def delete_project_file(req: Request, project_id: str, filename: str):
     ok = await _to_thread(rag_mgr.delete_file, scope_id, filename)
     all_files = await _to_thread(rag_mgr.list_files, scope_id)
     return JSONResponse({"success": ok, "files": all_files})
+
+
+class ContextInspectPayload(BaseModel):
+    room_id: Optional[str] = None
+    project_id: Optional[str] = None
+    temporary: bool = False
+    draft_message: str = ""
+    history_override: Optional[List[Dict[str, str]]] = None
+    active_files: Optional[List[str]] = None
+
+
+@app.post("/api/context/inspect")
+async def inspect_context_window(req: Request, payload: ContextInspectPayload):
+    """即時回傳系統提示詞、歷史對話、長期記憶、RAG 文件與當前輸入的 Context Token 占用分析"""
+    session = req.session
+    user_id = ensure_user_id_in_session(session)
+    room_id = _normalize_room_id(payload.room_id)
+    is_temporary = bool(payload.temporary)
+    draft_msg = (payload.draft_message or "").strip()
+
+    user_settings = await fetch_user_settings_dict(user_id)
+    target_llm_id = user_settings.get("smallLLM") or CHAT_MODEL
+    req_max_memory = int(user_settings.get("maxMemory", MAX_MEMORY) or MAX_MEMORY)
+
+    # 若主模型已載入於記憶體中，直接使用其精準 Tokenizer；否則以輕量估算避免阻塞
+    model_obj = chat_model if (chat_model is not None and not getattr(chat_model, "_unloaded", False)) else None
+    effective_model_id = (
+        model_obj.model_name_or_path
+        if model_obj is not None and getattr(model_obj, "model_name_or_path", "")
+        else target_llm_id
+    )
+
+    project = (
+        await _to_thread(_get_user_project, user_id, payload.project_id)
+        if (not is_temporary and payload.project_id)
+        else None
+    )
+    project_scope = _project_scope_id(user_id, project["id"]) if project else None
+    memory_scope_id = (
+        project_scope
+        if (project and project["memory_scope"] == "project" and project_scope)
+        else user_id
+    )
+
+    if is_temporary:
+        history: List[Dict[str, str]] = []
+    elif payload.history_override is not None:
+        history = [
+            {"user": str(t.get("user") or ""), "bot": str(t.get("bot") or "")}
+            for t in payload.history_override[-max(1, req_max_memory):]
+            if isinstance(t, dict)
+        ]
+    else:
+        history = get_short_term_history(user_id, session, room_id=room_id)
+
+    user_data = await get_user_data(user_id)
+    if is_temporary:
+        retrieved_memories: Dict[str, List[Dict[str, Any]]] = {"core": [], "recalled": []}
+    else:
+        retrieved_memories = await _to_thread(
+            memory_sys.retrieve_memories,
+            memory_scope_id,
+            draft_msg,
+            top_k=5,
+            core_limit=6,
+            is_recall_query=is_pure_memory_recall_query(draft_msg) if draft_msg else False,
+        )
+
+    is_override_persona = bool(project["override_persona"]) if project else False
+    system_prompt = await generate_system_prompt(
+        memory_scope_id,
+        user_message=draft_msg,
+        user_data=user_data,
+        retrieved_memories=retrieved_memories,
+        project_instructions=project["instructions"] if project else "",
+        override_persona=is_override_persona,
+    )
+    memory_prompt = (
+        ""
+        if is_temporary
+        else MemorySystemManager.format_memories_for_prompt(retrieved_memories)
+    )
+
+    retrieved_ctx = ""
+    if draft_msg:
+        try:
+            from local_file_rag import LocalFileRAGManager
+            rag_mgr = await _to_thread(LocalFileRAGManager.get_instance)
+            if project_scope:
+                retrieved_ctx, _ = await _to_thread(
+                    rag_mgr.retrieve, project_scope, draft_msg, top_k=6, active_files=None
+                )
+            elif payload.active_files:
+                retrieved_ctx, _ = await _to_thread(
+                    rag_mgr.retrieve, user_id, draft_msg, top_k=6, active_files=payload.active_files
+                )
+        except Exception as e:
+            logger.debug(f"[ContextInspect] RAG 預覽檢索略過: {e}")
+
+    usage = _build_context_usage(
+        model_obj=model_obj,
+        model_id=effective_model_id,
+        system_prompt=system_prompt,
+        memory_prompt=memory_prompt,
+        history=history,
+        max_memory=req_max_memory,
+        retrieved_context=retrieved_ctx,
+        current_message=draft_msg,
+    )
+    return JSONResponse({"success": True, "context_usage": usage})

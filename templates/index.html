@@ -333,7 +333,7 @@
             <textarea id="chatInput" placeholder="想問什麼，或單純聊聊天都可以喔 (・ω・)/" rows="1"></textarea>
 
             <div class="input-toolbar">
-              <!-- 整合進工具列的模型快速切換選單 -->
+              <!-- 靠左貼合頁籤式模型快速切換選單 -->
               <div class="chat-model-badge-wrapper">
                 <div class="chat-model-badge" id="modelSelectorBtn" title="點擊直接切換語言模型">
                   <span class="model-status-dot"></span>
@@ -366,6 +366,74 @@
                       <i class="fa-solid fa-check model-check-icon"></i>
                     </li>
                   </ul>
+                </div>
+              </div>
+
+              <!-- 右上角 Context Window Inspector 圓形進度環與彈出面板 -->
+              <div class="context-inspector-wrapper">
+                <button type="button" id="contextInspectorBtn" class="context-ring-btn" title="Context Window Inspector（點擊查看 Token 占用）" aria-expanded="false">
+                  <svg class="context-ring-svg" viewBox="0 0 28 28" width="20" height="20" aria-hidden="true">
+                    <circle class="context-ring-track" cx="14" cy="14" r="10.5"></circle>
+                    <circle class="context-ring-progress" id="contextRingProgress" cx="14" cy="14" r="10.5"></circle>
+                  </svg>
+                  <span id="contextRingPctLabel" class="context-ring-pct">0%</span>
+                </button>
+
+                <div id="contextInspectorPopover" class="context-inspector-popover hidden" role="dialog" aria-label="Context Inspector">
+                  <div class="ctx-inspector-header">
+                    <div class="ctx-inspector-title">
+                      <i class="fa-solid fa-chart-pie"></i>
+                      <span>Context Inspector</span>
+                    </div>
+                    <span class="ctx-inspector-badge" id="ctxInspectorStatus">即時監控</span>
+                  </div>
+
+                  <div class="ctx-inspector-headline">
+                    <div class="ctx-headline-tokens">
+                      <strong id="ctxUsedTokens">0</strong>
+                      <span>/ <span id="ctxMaxTokens">8,192</span> tokens</span>
+                    </div>
+                    <div class="ctx-headline-pct" id="ctxUsagePercent">0.0%</div>
+                  </div>
+
+                  <div class="ctx-progress-bar" aria-label="Context token distribution">
+                    <div class="ctx-seg seg-system" id="ctxBarSystem" style="width: 0%"></div>
+                    <div class="ctx-seg seg-history" id="ctxBarHistory" style="width: 0%"></div>
+                    <div class="ctx-seg seg-memory" id="ctxBarMemory" style="width: 0%"></div>
+                    <div class="ctx-seg seg-rag" id="ctxBarRag" style="width: 0%"></div>
+                    <div class="ctx-seg seg-current" id="ctxBarCurrent" style="width: 0%"></div>
+                  </div>
+
+                  <ul class="ctx-breakdown-list">
+                    <li>
+                      <span class="ctx-row-label"><span class="ctx-dot seg-system"></span>System Prompt</span>
+                      <span class="ctx-row-val" id="ctxValSystem">0</span>
+                    </li>
+                    <li>
+                      <span class="ctx-row-label"><span class="ctx-dot seg-history"></span>Chat History</span>
+                      <span class="ctx-row-val" id="ctxValHistory">0</span>
+                    </li>
+                    <li>
+                      <span class="ctx-row-label"><span class="ctx-dot seg-memory"></span>Long-term Memory</span>
+                      <span class="ctx-row-val" id="ctxValMemory">0</span>
+                    </li>
+                    <li>
+                      <span class="ctx-row-label"><span class="ctx-dot seg-rag"></span>Retrieved Documents</span>
+                      <span class="ctx-row-val" id="ctxValRag">0</span>
+                    </li>
+                    <li>
+                      <span class="ctx-row-label"><span class="ctx-dot seg-current"></span>Current Message</span>
+                      <span class="ctx-row-val" id="ctxValCurrent">0</span>
+                    </li>
+                    <li>
+                      <span class="ctx-row-label"><span class="ctx-dot seg-remaining"></span>Remaining Context</span>
+                      <span class="ctx-row-val" id="ctxValRemaining">8,192</span>
+                    </li>
+                  </ul>
+
+                  <div class="ctx-inspector-footer">
+                    <span id="ctxModelName">Gemma</span> · Context usage
+                  </div>
                 </div>
               </div>
 
@@ -406,7 +474,7 @@
               <button id="webSearchToggleBtn" class="icon-btn" title="開啟聯網搜尋" type="button">
                 <i class="fa-solid fa-globe"></i>
               </button>
-              
+
               <button id="voiceInputBtn" class="icon-btn" title="語音輸入" type="button">
                 <i class="fa fa-microphone"></i>
               </button>

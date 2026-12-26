@@ -5832,3 +5832,220 @@ body.light-theme .topnav .temp-chat-btn.active {
 .project-new-chat-bar button:hover {
   background: rgba(158, 134, 255, 0.16);
 }
+
+/* ==================== Context Window Inspector（右上角進度環 + 彈出面板） ==================== */
+.context-inspector-wrapper {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 6px;
+  z-index: 155;
+  display: inline-flex;
+  align-items: center;
+}
+
+.context-ring-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px 3px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.context-ring-btn:hover,
+.context-ring-btn.active {
+  background: var(--bg-hover);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+}
+
+.context-ring-pct {
+  line-height: 1;
+}
+
+.context-ring-svg {
+  transform: rotate(-90deg);
+  display: block;
+}
+
+.context-ring-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.18);
+  stroke-width: 2.8;
+}
+
+body.light-mode .context-ring-track {
+  stroke: rgba(24, 24, 34, 0.14);
+}
+
+.context-ring-progress {
+  fill: none;
+  stroke: #b69df8;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 65.97;
+  stroke-dashoffset: 65.97;
+  transition: stroke-dashoffset 0.35s ease, stroke 0.25s ease;
+}
+
+.context-ring-progress.warn {
+  stroke: #e5a952;
+}
+
+.context-ring-progress.danger {
+  stroke: #f43f5e;
+}
+
+/* Context Window Inspector 彈出面板 */
+.context-inspector-popover {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  right: 0;
+  width: 370px;
+  max-width: calc(100vw - 36px);
+  padding: 18px 20px 15px;
+  border-radius: 16px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-secondary);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+  z-index: 320;
+  animation: fadeIn 0.16s ease;
+}
+
+.context-inspector-popover.hidden {
+  display: none !important;
+}
+
+.ctx-inspector-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.ctx-inspector-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ctx-inspector-title i {
+  color: #b69df8;
+  font-size: 0.94rem;
+}
+
+.ctx-inspector-badge {
+  font-size: 0.76rem;
+  color: var(--text-tertiary);
+}
+
+.ctx-inspector-headline {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.ctx-headline-tokens {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.ctx-headline-tokens strong {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.ctx-headline-tokens span {
+  font-size: 0.85rem;
+  color: var(--text-tertiary);
+}
+
+.ctx-headline-pct {
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ctx-progress-bar {
+  width: 100%;
+  height: 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  display: flex;
+  margin-bottom: 14px;
+}
+
+body.light-mode .ctx-progress-bar {
+  background: rgba(24, 24, 34, 0.08);
+}
+
+.ctx-seg {
+  height: 100%;
+  transition: width 0.3s ease;
+}
+
+.seg-system { background: #a88bfa; }
+.seg-history { background: #6b8dd6; }
+.seg-memory { background: #d684b5; }
+.seg-rag { background: #5cb59b; }
+.seg-current { background: #dda558; }
+.seg-remaining { background: #767682; }
+
+.ctx-breakdown-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.ctx-breakdown-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.88rem;
+}
+
+.ctx-row-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--text-primary);
+}
+
+.ctx-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.ctx-row-val {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.ctx-inspector-footer {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-color);
+  font-size: 0.78rem;
+  color: var(--text-tertiary);
+}
