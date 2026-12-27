@@ -6560,6 +6560,11 @@ body.artifact-resizing .artifact-preview-frame {
 }
 
 /* ==================== 選取文字並引用（Selection Quote） ==================== */
+@keyframes quotePopoverFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 .text-quote-popover {
   position: fixed;
   z-index: 950;
@@ -6572,7 +6577,7 @@ body.artifact-resizing .artifact-preview-frame {
   -webkit-backdrop-filter: blur(14px);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
   pointer-events: auto;
-  animation: fadeIn 0.12s ease;
+  animation: quotePopoverFadeIn 0.12s ease;
 }
 
 .text-quote-popover.below {
