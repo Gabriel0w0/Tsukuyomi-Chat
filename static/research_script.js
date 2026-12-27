@@ -1206,6 +1206,14 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.searchInput = document.getElementById('chatSearchInput');
       this.searchClearBtn = document.getElementById('chatSearchClearBtn');
       this.tempChatBtn = document.getElementById('tempChatBtn');
+      this.quotePreviewBar = document.getElementById('chatQuotePreviewBar');
+      this.quotePreviewText = document.getElementById('chatQuotePreviewText');
+      this.quoteClearBtn = document.getElementById('chatQuoteClearBtn');
+      this.textQuotePopover = document.getElementById('textQuotePopover');
+      this.textQuoteActionBtn = document.getElementById('textQuoteActionBtn');
+      this.pendingQuote = '';
+      this._activeSelectedText = '';
+      this._quoteSelectionTimer = null;
       this.isTemporaryChat = false;
       this.tempMessages = [];
       this.searchQuery = '';
@@ -1513,6 +1521,175 @@ function updateChatModelBadge(modelName, syncVision = true) {
         this.searchClearBtn?.classList.add('hidden');
         this.renderSidebar();
       });
+
+      this._initSelectionQuote();
+    }
+
+    _initSelectionQuote() {
+      this.quoteClearBtn?.addEventListener('click', () => this.clearPendingQuote());
+
+      this.chatInput?.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && this.pendingQuote) {
+          e.preventDefault();
+          this.clearPendingQuote();
+        }
+      });
+
+      // 防止點擊浮動「引用」按鈕時先清空選取範圍
+      this.textQuoteActionBtn?.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+
+      this.textQuoteActionBtn?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const quoted = this._activeSelectedText;
+        if (!quoted) return;
+        this.setPendingQuote(quoted);
+        window.getSelection()?.removeAllRanges();
+        this._hideSelectionQuotePopover();
+        this.chatInput?.focus();
+      });
+
+      const scheduleRefresh = () => {
+        if (this._quoteSelectionTimer) clearTimeout(this._quoteSelectionTimer);
+        this._quoteSelectionTimer = setTimeout(() => {
+          this._quoteSelectionTimer = null;
+          this._refreshSelectionQuotePopover();
+        }, 40);
+      };
+
+      document.addEventListener('mouseup', (e) => {
+        if (e.target?.closest?.('#textQuotePopover')) return;
+        scheduleRefresh();
+      });
+
+      document.addEventListener('keyup', (e) => {
+        if (e.key === 'Escape') {
+          this._hideSelectionQuotePopover();
+          return;
+        }
+        if (e.shiftKey || e.key === 'a' || e.key === 'A') {
+          scheduleRefresh();
+        }
+      });
+
+      document.addEventListener('selectionchange', () => {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+          this._hideSelectionQuotePopover();
+        }
+      });
+
+      document.addEventListener('mousedown', (e) => {
+        if (!e.target?.closest?.('#textQuotePopover')) {
+          this._hideSelectionQuotePopover();
+        }
+      });
+
+      this.chatMessages?.addEventListener('scroll', () => this._hideSelectionQuotePopover(), { passive: true });
+      window.addEventListener('resize', () => this._hideSelectionQuotePopover(), { passive: true });
+    }
+
+    _isQuotableNode(node) {
+      if (!node) return false;
+      const el = node.nodeType === 3 ? node.parentElement : node;
+      if (!el || typeof el.closest !== 'function') return false;
+      if (
+        el.closest(
+          '.chat-message-actions, .msg-edit-box, .msg-inline-editor, .code-block-header, #typing-indicator, #textQuotePopover, button, textarea, input'
+        )
+      ) {
+        return false;
+      }
+      return Boolean(
+        el.closest('#chat-messages .chat-message') ||
+        el.closest('#artifactCodePreview') ||
+        el.closest('#artifactMarkdownPreview')
+      );
+    }
+
+    _hideSelectionQuotePopover() {
+      this._activeSelectedText = '';
+      this.textQuotePopover?.classList.add('hidden');
+    }
+
+    _refreshSelectionQuotePopover() {
+      if (!this.textQuotePopover) return;
+      const chatView = document.getElementById('chat-view');
+      if (!chatView?.classList.contains('active') || window.app?.projects?.isOverviewOpen) {
+        this._hideSelectionQuotePopover();
+        return;
+      }
+
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        this._hideSelectionQuotePopover();
+        return;
+      }
+
+      const text = sel.toString().trim();
+      if (!text) {
+        this._hideSelectionQuotePopover();
+        return;
+      }
+
+      if (!this._isQuotableNode(sel.anchorNode) || !this._isQuotableNode(sel.focusNode)) {
+        this._hideSelectionQuotePopover();
+        return;
+      }
+
+      const range = sel.getRangeAt(0);
+      const rect = range.getBoundingClientRect();
+      if (!rect || (rect.width === 0 && rect.height === 0)) {
+        this._hideSelectionQuotePopover();
+        return;
+      }
+
+      this._activeSelectedText = text.slice(0, 1500);
+      const centerX = Math.min(window.innerWidth - 64, Math.max(64, rect.left + rect.width / 2));
+      const placeBelow = rect.top < 110;
+      const posY = placeBelow ? rect.bottom + 10 : rect.top - 10;
+
+      this.textQuotePopover.style.left = `${Math.round(centerX)}px`;
+      this.textQuotePopover.style.top = `${Math.round(posY)}px`;
+      this.textQuotePopover.classList.toggle('below', placeBelow);
+      this.textQuotePopover.classList.remove('hidden');
+    }
+
+    setPendingQuote(text) {
+      const clean = String(text || '').trim();
+      this.pendingQuote = clean;
+      if (this.quotePreviewText) {
+        this.quotePreviewText.textContent = clean;
+        this.quotePreviewText.title = clean;
+      }
+      this.quotePreviewBar?.classList.toggle('hidden', !clean);
+      window.app?.contextInspector?.scheduleRefresh?.(200);
+    }
+
+    clearPendingQuote() {
+      this.pendingQuote = '';
+      if (this.quotePreviewText) {
+        this.quotePreviewText.textContent = '';
+        this.quotePreviewText.title = '';
+      }
+      this.quotePreviewBar?.classList.add('hidden');
+      window.app?.contextInspector?.scheduleRefresh?.(200);
+    }
+
+    _composePromptWithQuote(text, quote) {
+      const cleanText = String(text || '').trim();
+      const cleanQuote = String(quote || '').trim();
+      if (!cleanQuote) return cleanText;
+      const quotedBlock = cleanQuote
+        .split('\n')
+        .map(line => `> ${line}`)
+        .join('\n');
+      return cleanText
+        ? `${quotedBlock}\n\n${cleanText}`
+        : `${quotedBlock}\n\n請針對這段引用內容進一步說明。`;
     }
 
     _buildSearchSnippetHtml(text, rawQuery) {
@@ -1680,6 +1857,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       if (nextState === this.isTemporaryChat) return;
 
       this.stopActiveTypeWriter();
+      this._hideSelectionQuotePopover();
       this.isTemporaryChat = nextState;
       this.tempMessages = [];
       this._syncTempChatUi();
@@ -1709,6 +1887,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
     selectRoom(roomTitle, highlightMsgIndex = null) {
       this.stopActiveTypeWriter();
+      this._hideSelectionQuotePopover();
       if (this.isTemporaryChat) {
         this.isTemporaryChat = false;
         this.tempMessages = [];
@@ -1942,7 +2121,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
       let pendingUser = null;
       for (const m of messagesSlice) {
         if (m.role === 'user') {
-          pendingUser = m.text || (Array.isArray(m.images) && m.images.length > 0 ? '[圖片]' : '');
+          const composed = this._composePromptWithQuote(m.text, m.quote);
+          pendingUser = composed || (Array.isArray(m.images) && m.images.length > 0 ? '[圖片]' : '');
         } else if (m.role === 'bot' && pendingUser !== null) {
           pairs.push({ user: pendingUser, bot: m.text || '' });
           pendingUser = null;
@@ -2030,8 +2210,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
       const cleanText = (rawNewText || '').trim();
       const origMsg = messages[msgIndex];
       const attachedImages = Array.isArray(origMsg.images) ? [...origMsg.images] : [];
+      const preservedQuote = origMsg.quote ? String(origMsg.quote).trim() : '';
 
-      if (!cleanText && attachedImages.length === 0) {
+      if (!cleanText && !preservedQuote && attachedImages.length === 0) {
         showToast('訊息內容不能為空喔～', 'warning');
         return;
       }
@@ -2047,6 +2228,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
         {
           role: 'user',
           text: cleanText,
+          quote: preservedQuote || undefined,
           images: attachedImages.length > 0 ? attachedImages : undefined
         }
       ];
@@ -2062,8 +2244,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
       AppState.isChatting = true;
       this.disableInput();
+      const composedPrompt = this._composePromptWithQuote(cleanText, preservedQuote);
       this.fetchBotResponse(
-        cleanText || '請幫我看看這張圖片的內容。',
+        composedPrompt || '請幫我看看這張圖片的內容。',
         isTemp ? '__temporary_chat__' : this.currentRoom,
         attachedImages,
         false,
@@ -2141,6 +2324,18 @@ function updateChatModelBadge(modelName, syncVision = true) {
           div.appendChild(detailsEl);
         }
 
+        if (msg.quote) {
+          const quoteBlock = document.createElement('div');
+          quoteBlock.className = 'chat-msg-quote-block';
+          const quoteIcon = document.createElement('i');
+          quoteIcon.className = 'fa-solid fa-quote-left';
+          const quoteText = document.createElement('div');
+          quoteText.className = 'chat-msg-quote-text';
+          quoteText.textContent = msg.quote;
+          quoteBlock.append(quoteIcon, quoteText);
+          div.appendChild(quoteBlock);
+        }
+
         if (finalAnswer) {
           const textNode = document.createElement('div');
           textNode.className = 'chat-answer-text';
@@ -2206,18 +2401,22 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
       const isTemp = this.isTemporaryChat;
       const userMessage = this.chatInput?.value.trim() || '';
+      const quotedText = (this.pendingQuote || '').trim();
       const attachedImages = [...this.pendingImages];
-      if ((!isTemp && !this.currentRoom) || (!userMessage && attachedImages.length === 0)) return;
+      if ((!isTemp && !this.currentRoom) || (!userMessage && !quotedText && attachedImages.length === 0)) return;
 
       if (attachedImages.length > 0 && !AppState.supportsVision) {
         showToast('目前模型不支援圖片辨識，請先移除圖片或切換至多模態模型', 'warning', 3200);
         return;
       }
 
+      this._hideSelectionQuotePopover();
+
       let historyOverride = null;
       const userEntry = {
         role: 'user',
         text: userMessage,
+        quote: quotedText || undefined,
         images: attachedImages.length > 0 ? attachedImages : undefined
       };
 
@@ -2239,6 +2438,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
       this.pendingImages = [];
       this.renderImagePreviews();
+      this.clearPendingQuote();
       this.renderMessages();
 
       this.chatInput.value = '';
@@ -2246,8 +2446,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
       AppState.isChatting = true;
       this.disableInput();
+      const composedPrompt = this._composePromptWithQuote(userMessage, quotedText);
       this.fetchBotResponse(
-        userMessage || '請幫我看看這張圖片的內容。',
+        composedPrompt || '請幫我看看這張圖片的內容。',
         isTemp ? '__temporary_chat__' : this.currentRoom,
         attachedImages,
         false,
@@ -2305,8 +2506,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
       AppState.isChatting = true;
       this.disableInput();
+      const composedPrompt = this._composePromptWithQuote(prevUserMsg.text, prevUserMsg.quote);
       this.fetchBotResponse(
-        prevUserMsg.text || '請幫我看看這張圖片的內容。',
+        composedPrompt || '請幫我看看這張圖片的內容。',
         isTemp ? '__temporary_chat__' : this.currentRoom,
         attachedImages,
         true,
@@ -5020,7 +5222,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
         const currentRoom = this.chatManager.currentRoom || '';
         const roomObj = !isTemp ? this.chatManager.data?.[currentRoom] : null;
         const projectId = roomObj?.projectId || null;
-        const draftMsg = (this.chatManager.chatInput?.value || '').trim();
+        const rawDraft = (this.chatManager.chatInput?.value || '').trim();
+        const draftMsg = typeof this.chatManager._composePromptWithQuote === 'function'
+          ? this.chatManager._composePromptWithQuote(rawDraft, this.chatManager.pendingQuote)
+          : rawDraft;
         const activeMessages = this.chatManager.getActiveMessages?.() || [];
         const historyPairs = !isTemp && typeof this.chatManager._buildPriorHistoryPairs === 'function'
           ? this.chatManager._buildPriorHistoryPairs(activeMessages)

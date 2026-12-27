@@ -6558,3 +6558,166 @@ body.artifact-resizing .artifact-preview-frame {
   background: #c8b6ff;
   transform: translateY(-1px);
 }
+
+/* ==================== 選取文字並引用（Selection Quote） ==================== */
+.text-quote-popover {
+  position: fixed;
+  z-index: 950;
+  transform: translate(-50%, -100%);
+  padding: 4px;
+  border-radius: 999px;
+  border: 1px solid rgba(158, 134, 255, 0.42);
+  background: rgba(24, 22, 34, 0.94);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  pointer-events: auto;
+  animation: fadeIn 0.12s ease;
+}
+
+.text-quote-popover.below {
+  transform: translate(-50%, 0);
+}
+
+.text-quote-popover.hidden {
+  display: none !important;
+}
+
+body.light-mode .text-quote-popover {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(109, 74, 255, 0.32);
+  box-shadow: 0 8px 22px rgba(24, 24, 40, 0.16);
+}
+
+.text-quote-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: #e8e2ff;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.text-quote-btn i {
+  color: #b69df8;
+  font-size: 0.78rem;
+}
+
+.text-quote-btn:hover {
+  background: rgba(158, 134, 255, 0.22);
+  color: #ffffff;
+}
+
+body.light-mode .text-quote-btn {
+  color: #2c2448;
+}
+
+body.light-mode .text-quote-btn i {
+  color: #6d4aff;
+}
+
+body.light-mode .text-quote-btn:hover {
+  background: rgba(109, 74, 255, 0.12);
+  color: #1f1738;
+}
+
+/* 輸入框頂部引用預覽列 */
+.chat-quote-preview-bar {
+  flex: 0 0 100%;
+  order: -2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px 7px 12px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  border-left: 3px solid #b69df8;
+  background: rgba(158, 134, 255, 0.1);
+}
+
+.chat-quote-preview-bar.hidden {
+  display: none !important;
+}
+
+.chat-quote-preview-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.chat-quote-icon {
+  color: #b69df8;
+  font-size: 0.78rem;
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+
+.chat-quote-preview-text {
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.chat-quote-clear-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.chat-quote-clear-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-primary);
+}
+
+/* 使用者氣泡內的引用呈現區塊 */
+.chat-msg-quote-block {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: 9px;
+  border-left: 3px solid rgba(182, 157, 248, 0.85);
+  background: rgba(158, 134, 255, 0.12);
+  font-size: 0.84em;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.chat-msg-quote-block i {
+  color: #b69df8;
+  font-size: 0.75em;
+  margin-top: 4px;
+  flex-shrink: 0;
+}
+
+.chat-msg-quote-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 120px;
+  overflow-y: auto;
+}

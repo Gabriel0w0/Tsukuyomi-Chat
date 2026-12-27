@@ -296,6 +296,16 @@
           </div>
 
           <div id="chat-input-area" class="chat-input-bar">
+            <!-- 選取文字引用預覽列（有引用內容時自動展開於輸入框頂部） -->
+            <div id="chatQuotePreviewBar" class="chat-quote-preview-bar hidden">
+              <div class="chat-quote-preview-body">
+                <i class="fa-solid fa-quote-left chat-quote-icon"></i>
+                <span id="chatQuotePreviewText" class="chat-quote-preview-text"></span>
+              </div>
+              <button type="button" id="chatQuoteClearBtn" class="chat-quote-clear-btn" title="取消引用">
+                <i class="fa-solid fa-xmark"></i>
+              </button>
+            </div>
             <!-- 附圖縮圖預覽列（有圖片時自動展開於輸入框頂部） -->
             <div id="chatImagePreviewBar" class="chat-image-preview-bar hidden"></div>
             <input type="file" id="imageUpload" accept="image/*" multiple hidden>
@@ -1198,6 +1208,14 @@
         <p class="terms-version">Version 2.3 | Last Updated: November 24, 2026</p>
       </div>
     </div>
+  </div>
+
+  <!-- 選取文字懸浮「引用」工具列 -->
+  <div id="textQuotePopover" class="text-quote-popover hidden" role="tooltip" aria-label="引用選取文字">
+    <button type="button" id="textQuoteActionBtn" class="text-quote-btn" title="引用這段文字到輸入框">
+      <i class="fa-solid fa-quote-left"></i>
+      <span>引用</span>
+    </button>
   </div>
 
   <!-- 外部腳本 -->
