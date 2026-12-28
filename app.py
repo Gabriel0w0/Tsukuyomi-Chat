@@ -5,8 +5,11 @@ import os
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
 import json
+import html
+import ipaddress
 import re
 import secrets
+import socket
 import time
 import uuid
 import logging
@@ -14,9 +17,12 @@ import asyncio
 import sqlite3
 import threading
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Optional, List, Dict, Any, Tuple
 from contextlib import asynccontextmanager, contextmanager
+from urllib.parse import urlparse, urljoin
 
 import httpx
 from fastapi import FastAPI, Request, BackgroundTasks, UploadFile, File
@@ -92,7 +98,24 @@ _REWRITE_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-_PRONOUN_RE = re.compile(r"(它|他|她|這個|那個|這些|那些|那裡|那邊|這間|那間|這家|那家)")
+_PRONOUN_RE = re.compile(
+    r"(它|他|她|這個|那個|這些|那些|那裡|那邊|這間|那間|這家|那家|"
+    r"你查到|查到的|剛才|剛剛|上面|前面|這份|那份|詳細一點|直接告訴我|結果是什麼|內容是什麼)"
+)
+_META_FOLLOWUP_RE = re.compile(
+    r"^(?:請|麻煩|可以|幫我|再|那|那麼|直接|詳細|具體|把|就)?[\s，,]*"
+    r"(?:直接告訴我|告訴我|跟我說|說一下|講一下|念一下|整理一下|總結一下|列出|給我看|看看)?"
+    r"[\s，,]*(?:你|剛才|剛剛|上面|前面|這次)?(?:查到|搜尋到|找到|搜到|抓到|查|搜)?(?:的)?"
+    r"(?:結果|內容|資訊|資料|重點|詳情)"
+    r"(?:是什麼|是啥|有哪些|整理一下|總結一下|說一下|講一下|列出來|給我看|告訴我)?[嗎呢啊吧？?！!。]*$"
+)
+
+_WEEKDAYS_ZH = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+
+
+def _format_current_datetime_zh() -> str:
+    now = datetime.now()
+    return f"{now.strftime('%Y-%m-%d %H:%M')}（{_WEEKDAYS_ZH[now.weekday()]}）"
 
 DEFAULT_IMAGE_PROMPT = "請幫我看看這張圖片的內容。"
 
@@ -741,11 +764,13 @@ async def generate_system_prompt(
 
     clean_proj_inst = (project_instructions or "").strip()
     proj_section = f"\n[Project Instructions]\n{clean_proj_inst}\n" if clean_proj_inst else ""
+    now_str = _format_current_datetime_zh()
 
     if override_persona:
         return f"""You are a rigorous, objective professional assistant working inside a dedicated Project Workspace.
 Always reply in fluent Traditional Chinese (繁體中文-臺灣) unless the user requests another language.
 Prioritize accuracy, clarity, and evidence-based reasoning. Do not flatter or blindly agree with the user if you spot flaws in an argument or experimental design.
+- Current Date & Time: {now_str}
 {proj_section}
 {memory_prompt}
 
@@ -760,6 +785,7 @@ Prioritize accuracy, clarity, and evidence-based reasoning. Do not flatter or bl
 - Personality: Gentle, cute, sweet, slightly coy, and affectionate.
 - Language: Always speak in fluent, natural Traditional Chinese (繁體中文-臺灣).
 - Tone: Soft and friendly, naturally ending sentences with cute sentence-final particles.
+- Current Date & Time: {now_str}
 - Intimacy Level: {current_intimacy}/100 ({intimacy_level})
 - Behavioral Guideline: {intimacy_instruction}
 {proj_section}
@@ -804,23 +830,46 @@ def _normalize_search_query(query: str) -> str:
     return normalized_q if len(normalized_q) >= 2 else query.strip()
 
 
+def _find_recent_substantive_user_query(recent_history: Optional[List[Dict[str, str]]]) -> str:
+    """從近期對話往回尋找上一則帶有實質主題的使用者提問，供追問句降級使用"""
+    if not recent_history:
+        return ""
+    for turn in reversed(recent_history[-4:]):
+        prev_u = (turn.get("user") or "").strip()
+        if not prev_u or _META_FOLLOWUP_RE.match(prev_u):
+            continue
+        cleaned = _normalize_search_query(prev_u)
+        if len(cleaned) >= 2:
+            return cleaned
+    return ""
+
+
 async def rewrite_search_query_with_1b(
     user_query: str,
     recent_history: Optional[List[Dict[str, str]]] = None,
 ) -> str:
-    """預設使用精準正則淨化；僅在問題含代名詞且有近期對話時，才用 1B 做指代消解"""
-    fallback_query = _normalize_search_query(user_query)
+    """預設使用精準正則淨化；若問題含代名詞／追問詞且有近期對話，則用 1B 進行指代消解與主題補全"""
     raw_q = (user_query or "").strip()
+    fallback_query = _normalize_search_query(raw_q)
+    is_meta_followup = bool(_META_FOLLOWUP_RE.match(raw_q))
+    prev_topic_query = _find_recent_substantive_user_query(recent_history) if recent_history else ""
 
-    # 沒有代名詞或沒有上下文時，直接用正則淨化（0 延遲、零幻覺）
-    if len(raw_q) <= 4 or not recent_history or not _PRONOUN_RE.search(raw_q):
+    # 沒有代名詞／追問詞或沒有上下文時，直接用正則淨化（0 延遲、零幻覺）
+    if not recent_history or (not is_meta_followup and (len(raw_q) <= 4 or not _PRONOUN_RE.search(raw_q))):
         logger.info(f"[QueryRewrite:Regex] '{raw_q}' -> '{fallback_query}'")
         return fallback_query
 
+    # 純追問句（例如「請直接告訴我你查到的結果」）若上一輪已有明確主題，直接繼承主題（0 延遲、零幻覺）
+    if is_meta_followup and prev_topic_query:
+        logger.info(f"[QueryRewrite:FollowUp] '{raw_q}' -> 延續上輪主題 '{prev_topic_query}'")
+        return prev_topic_query
+
+    effective_fallback = prev_topic_query if (is_meta_followup and prev_topic_query) else fallback_query
+
     context_lines = []
     for turn in recent_history[-2:]:
-        u = (turn.get("user") or "").strip()[:80]
-        b = (turn.get("bot") or "").strip()[:80]
+        u = (turn.get("user") or "").strip()[:100]
+        b = (turn.get("bot") or "").strip()[:100]
         if u:
             context_lines.append(f"User: {u}")
         if b:
@@ -833,7 +882,7 @@ async def rewrite_search_query_with_1b(
             "role": "system",
             "content": (
                 "你是搜尋關鍵字提取器，絕對不要回答問題！"
-                "請依據近期對話補全提問中的代名詞主詞，只輸出 2~4 個名詞關鍵字（以空白分隔）。"
+                "請依據近期對話補全提問中的代名詞或追問主詞，只輸出 2~5 個名詞關鍵字（以空白分隔）。"
                 "嚴禁給出答案、否定詞（如「沒有」）、年份、日期或標點符號。"
             ),
         },
@@ -842,6 +891,11 @@ async def rewrite_search_query_with_1b(
             "content": "近期對話上下文：\nUser: 請介紹一下 MLX 框架\nAssistant: MLX 是 Apple 推出的機器學習框架～\n\n目前提問：那它的缺點是什麼？",
         },
         {"role": "assistant", "content": "Apple MLX 框架 缺點"},
+        {
+            "role": "user",
+            "content": "近期對話上下文：\nUser: 今天台北的天氣如何？\nAssistant: 主人可以參考中央氣象署喔～\n\n目前提問：請直接告訴我你查到的結果",
+        },
+        {"role": "assistant", "content": "台北 今日 天氣預報"},
         {"role": "user", "content": f"{history_block}目前提問：{raw_q}"},
     ]
 
@@ -852,24 +906,256 @@ async def rewrite_search_query_with_1b(
             messages,
             max_tokens=32,
             temperature=0.0,
+            enable_thinking=False,
         )
-        first_line = next((ln.strip() for ln in (rewritten or "").splitlines() if ln.strip()), "")
+        _, clean_rewritten = extract_thinking_and_reply(rewritten or "")
+        first_line = next((ln.strip() for ln in clean_rewritten.splitlines() if ln.strip()), "")
         first_line = _REWRITE_PREFIX_RE.sub("", first_line).strip()
         first_line = first_line.strip("「」『』\"'`。？！?!")
 
         orig_digits = set(re.findall(r"\d+", raw_q))
         new_digits = set(re.findall(r"\d+", first_line))
-        if (new_digits - orig_digits) or ("沒有" in first_line and "沒有" not in raw_q):
-            logger.warning(f"[QueryRewrite:1B] 偵測到模型搶答 ('{first_line}')，退回正則淨化: '{fallback_query}'")
-            return fallback_query
+        if (
+            (new_digits - orig_digits)
+            or ("沒有" in first_line and "沒有" not in raw_q)
+            or _META_FOLLOWUP_RE.match(first_line)
+        ):
+            logger.warning(f"[QueryRewrite:1B] 偵測到無效改寫 ('{first_line}')，退回備援: '{effective_fallback}'")
+            return effective_fallback
 
         if 2 <= len(first_line) <= 40:
             logger.info(f"[QueryRewrite:1B] '{raw_q}' -> '{first_line}'")
             return first_line
     except Exception as e:
-        logger.warning(f"[QueryRewrite:1B] 改寫失敗，降級使用正則淨化: {e}")
+        logger.warning(f"[QueryRewrite:1B] 改寫失敗，降級使用備援: {e}")
 
-    return fallback_query
+    return effective_fallback
+
+
+# ==================== 靜態網頁正文並行抓取器（SSRF 防護 + 可選 trafilatura） ====================
+
+try:
+    import trafilatura as _trafilatura  # type: ignore
+except ImportError:
+    _trafilatura = None
+
+_CRAWL_SKIP_EXTS = (
+    ".pdf", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".ico",
+    ".mp4", ".webm", ".mp3", ".wav", ".zip", ".rar", ".7z", ".tar", ".gz",
+    ".dmg", ".exe", ".apk", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+)
+_HTML_NOISE_BLOCK_RE = re.compile(
+    r"<!--[\s\S]*?-->|<(?P<tag>script|style|noscript|svg|iframe|nav|header|footer|aside|form|button)\b[^>]*>[\s\S]*?</(?P=tag)>",
+    re.IGNORECASE,
+)
+_HTML_ARTICLE_RE = re.compile(r"<(?:article|main)\b[^>]*>([\s\S]*?)</(?:article|main)>", re.IGNORECASE)
+_HTML_BODY_RE = re.compile(r"<body\b[^>]*>([\s\S]*?)</body>", re.IGNORECASE)
+_HTML_BLOCK_BREAK_RE = re.compile(r"</?(?:p|div|br|li|tr|h[1-6]|section|blockquote|pre|dt|dd)\b[^>]*>", re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _is_safe_public_url(url: str) -> bool:
+    """驗證網址為公開 HTTP/HTTPS 站台，拒絕本機與內網 IP 以防 SSRF"""
+    try:
+        parsed = urlparse((url or "").strip())
+        if parsed.scheme not in ("http", "https"):
+            return False
+        host = (parsed.hostname or "").strip().lower()
+        if not host or host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
+            return False
+        path_lower = (parsed.path or "").lower()
+        if any(path_lower.endswith(ext) for ext in _CRAWL_SKIP_EXTS):
+            return False
+
+        # 先檢查是否直接為 IP 字面值
+        try:
+            ip_obj = ipaddress.ip_address(host)
+            return not (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_multicast
+                or ip_obj.is_reserved
+                or ip_obj.is_unspecified
+            )
+        except ValueError:
+            pass
+
+        # 解析 DNS 並確認所有目標 IP 皆為公網位址
+        addr_infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+        if not addr_infos:
+            return False
+        for info in addr_infos:
+            ip_str = info[4][0]
+            ip_obj = ipaddress.ip_address(ip_str)
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_multicast
+                or ip_obj.is_reserved
+                or ip_obj.is_unspecified
+            ):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _extract_clean_html_text(raw_html: str, max_chars: int = 1100) -> str:
+    """優先使用 trafilatura，未安裝時降級為零依賴 HTML 正文淨化器"""
+    if not raw_html:
+        return ""
+
+    if _trafilatura is not None:
+        try:
+            extracted = _trafilatura.extract(
+                raw_html,
+                include_comments=False,
+                include_tables=True,
+                no_fallback=False,
+            )
+            if extracted and len(extracted.strip()) >= 80:
+                cleaned_tf = re.sub(r"\n{3,}", "\n\n", extracted.strip())
+                return cleaned_tf[:max_chars].strip()
+        except Exception:
+            pass
+
+    cleaned_html = _HTML_NOISE_BLOCK_RE.sub(" ", raw_html)
+
+    def _html_fragment_to_text(frag: str) -> str:
+        text = _HTML_BLOCK_BREAK_RE.sub("\n", frag)
+        text = _HTML_TAG_RE.sub(" ", text)
+        text = html.unescape(text)
+        lines: List[str] = []
+        seen = set()
+        for raw_ln in text.splitlines():
+            ln = re.sub(r"[ \t\u00a0\u3000]+", " ", raw_ln).strip()
+            if len(ln) < 6:
+                continue
+            if ln in seen:
+                continue
+            seen.add(ln)
+            lines.append(ln)
+        return "\n".join(lines)
+
+    # 優先取 <article> / <main> 區塊；若正文足夠長則優先採用
+    article_chunks = _HTML_ARTICLE_RE.findall(cleaned_html)
+    if article_chunks:
+        best_article = _html_fragment_to_text("\n".join(article_chunks))
+        if len(best_article) >= 160:
+            return best_article[:max_chars].strip()
+
+    body_match = _HTML_BODY_RE.search(cleaned_html)
+    body_frag = body_match.group(1) if body_match else cleaned_html
+    return _html_fragment_to_text(body_frag)[:max_chars].strip()
+
+
+def _fetch_single_page_excerpt(url: str, max_chars: int = 1100) -> str:
+    """安全抓取單一靜態公開網頁正文（限時 3 秒、上限 180KB、手動檢查重導向防 SSRF）"""
+    current_url = (url or "").strip()
+    if not _is_safe_public_url(current_url):
+        return ""
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
+    }
+    timeout = httpx.Timeout(3.0, connect=1.5)
+    max_bytes = 180_000
+
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=False, headers=headers) as client:
+            for _ in range(3):
+                with client.stream("GET", current_url) as resp:
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        loc = resp.headers.get("location")
+                        if not loc:
+                            return ""
+                        next_url = urljoin(current_url, loc)
+                        if not _is_safe_public_url(next_url):
+                            return ""
+                        current_url = next_url
+                        continue
+
+                    if resp.status_code != 200:
+                        return ""
+
+                    ctype = (resp.headers.get("content-type") or "").lower()
+                    if ctype and not any(t in ctype for t in ("text/html", "application/xhtml+xml", "text/plain")):
+                        return ""
+
+                    buf = bytearray()
+                    for chunk in resp.iter_bytes(chunk_size=16384):
+                        if not chunk:
+                            continue
+                        buf.extend(chunk)
+                        if len(buf) >= max_bytes:
+                            break
+
+                    encoding = resp.encoding or "utf-8"
+                    raw_text = bytes(buf[:max_bytes]).decode(encoding, errors="replace")
+                    if "text/plain" in ctype:
+                        return re.sub(r"\n{3,}", "\n\n", raw_text.strip())[:max_chars]
+                    return _extract_clean_html_text(raw_text, max_chars=max_chars)
+    except Exception:
+        return ""
+    return ""
+
+
+def _enrich_search_items_with_body(
+    items: List[Dict[str, str]],
+    max_pages: int = 3,
+) -> List[Dict[str, str]]:
+    """對搜尋結果前 2~3 筆靜態網頁並行補抓正文，解決搜尋摘要資訊過少問題"""
+    if not items:
+        return items
+
+    target_indices: List[int] = []
+    for idx, it in enumerate(items):
+        if len(target_indices) >= max_pages:
+            break
+        url = (it.get("url") or "").strip()
+        existing = (it.get("content") or "").strip()
+        if url and len(existing) < 650:
+            target_indices.append(idx)
+
+    if not target_indices:
+        return items
+
+    enriched = [dict(it) for it in items]
+    fetched_count = 0
+
+    try:
+        with ThreadPoolExecutor(max_workers=len(target_indices)) as pool:
+            future_map = {
+                pool.submit(_fetch_single_page_excerpt, enriched[idx]["url"], 1050): idx
+                for idx in target_indices
+            }
+            for fut, idx in future_map.items():
+                try:
+                    excerpt = fut.result(timeout=4.0)
+                except Exception:
+                    excerpt = ""
+                if excerpt and len(excerpt) >= 80:
+                    orig = (enriched[idx].get("content") or "").strip()
+                    if orig and orig[:40] not in excerpt:
+                        enriched[idx]["content"] = f"{orig}\n【網頁正文節錄】\n{excerpt}"[:1450]
+                    else:
+                        enriched[idx]["content"] = excerpt[:1450]
+                    fetched_count += 1
+    except Exception as e:
+        logger.debug(f"[WebCrawl] 並行補抓正文略過: {e}")
+
+    if fetched_count > 0:
+        engine = "trafilatura" if _trafilatura is not None else "html-cleaner"
+        logger.info(f"[WebCrawl:{engine}] 成功並行補抓 {fetched_count}/{len(target_indices)} 篇靜態網頁正文")
+
+    return enriched
 
 
 def _format_search_results(
@@ -893,7 +1179,7 @@ def _format_search_results(
                 "title": title,
                 "url": url,
                 "kind": "web",
-                "snippet": content[:1200],
+                "snippet": content[:1500],
             })
 
     return "\n\n".join(context_parts), sources
@@ -941,6 +1227,7 @@ def _search_via_searxng(search_query: str, base_url: str, max_results: int) -> T
         for it in raw_items
         if isinstance(it, dict)
     ]
+    normalized = _enrich_search_items_with_body(normalized, max_pages=3)
     return _format_search_results(normalized)
 
 
@@ -1004,6 +1291,7 @@ def _search_via_duckduckgo(search_query: str, max_results: int) -> Tuple[str, Li
         }
         for it in raw_items[:max_results]
     ]
+    normalized = _enrich_search_items_with_body(normalized, max_pages=3)
     return _format_search_results(normalized)
 
 
@@ -1577,22 +1865,25 @@ async def _prepare_chat_turn(
             )
 
     if search_context:
+        search_now = _format_current_datetime_zh()
         if is_override_persona:
             context_blocks.append(
-                f"[Real-time Web Search Results]\n"
+                f"[Real-time Web Search Results | 查詢時間：{search_now}]\n"
                 f"{search_context}\n\n"
                 "[Web Search Response Guidelines]\n"
-                "1. Synthesize the [Real-time Web Search Results] above objectively and accurately in fluent Traditional Chinese (繁體中文-臺灣).\n"
-                "2. Follow all [Project Instructions] strictly. Do NOT use any roleplay, maid persona, or [emotion:tag] prefixes."
+                "1. Directly extract and synthesize concrete facts, numbers, dates, and key takeaways from the [Real-time Web Search Results] (including 【網頁正文節錄】) in fluent Traditional Chinese (繁體中文-臺灣).\n"
+                "2. Do NOT tell the user to check external websites themselves if the relevant answer is already present above. Only if the fetched pages genuinely lack the requested real-time figure, briefly report what was found and state that the exact live value was not present in the static text.\n"
+                "3. Follow all [Project Instructions] strictly. Do NOT use any roleplay, maid persona, or [emotion:tag] prefixes."
             )
         else:
             context_blocks.append(
-                f"[Real-time Web Search Results]\n"
+                f"[Real-time Web Search Results | 查詢時間：{search_now}]\n"
                 f"{search_context}\n\n"
                 "[Web Search Response Guidelines]\n"
-                "1. Combine the [Real-time Web Search Results] above with your remembered knowledge of the Master in your system instructions to answer in natural Traditional Chinese (繁體中文-臺灣).\n"
-                "2. IMPORTANT: If the Master is asking about their own personal facts/preferences, prioritize your remembered profile over generic web search results!\n"
-                "3. Strictly maintain Tsukuyomi's maid persona and ensure your response starts immediately with the [emotion:tag] format!"
+                "1. Directly extract and report concrete facts, numbers, dates, and key points from the [Real-time Web Search Results] (including 【網頁正文節錄】) in natural Traditional Chinese (繁體中文-臺灣). Do NOT refuse or tell the Master to look up websites themselves when the answer is already in the search results above!\n"
+                "2. If the fetched pages genuinely do not contain the exact real-time figure (e.g. dynamic JS widget), honestly summarize what the search results did contain instead of fabricating numbers.\n"
+                "3. IMPORTANT: If the Master is asking about their own personal facts/preferences, prioritize your remembered profile over generic web search results!\n"
+                "4. Strictly maintain Tsukuyomi's maid persona and ensure your response starts immediately with the [emotion:tag] format!"
             )
 
     joined_ctx = ""
