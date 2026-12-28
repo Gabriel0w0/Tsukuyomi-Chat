@@ -853,6 +853,48 @@
                 </button>
               </div>
             </div>
+
+            <!-- 聊天紀錄匯出與備份區塊 -->
+            <div class="settings-section" id="chat-backup-section">
+              <h3 class="section-title">
+                <i class="fa-solid fa-box-archive"></i>
+                聊天紀錄匯出與備份
+              </h3>
+
+              <div class="backup-summary-card">
+                <div class="backup-summary-left">
+                  <i class="fa-solid fa-database"></i>
+                  <span id="backupStatsSummary">計算本機紀錄中...</span>
+                </div>
+                <span class="backup-summary-hint">含一般聊天室、專案對話與工作區</span>
+              </div>
+
+              <div class="setting-item backup-item">
+                <div class="setting-info">
+                  <label>單一聊天室匯出（Markdown）</label>
+                  <span class="setting-description">將目前開啟的聊天室匯出為易閱讀的 `.md` 文件（亦可直接點擊側邊欄聊天室旁的下載圖示）</span>
+                </div>
+                <button class="secondary-btn" id="exportCurrentChatMdBtn" type="button">
+                  <i class="fa-solid fa-file-export"></i> 匯出目前聊天室 (.md)
+                </button>
+              </div>
+
+              <div class="setting-item backup-item">
+                <div class="setting-info">
+                  <label>完整備份與還原（JSON）</label>
+                  <span class="setting-description">打包所有聊天室、回覆版本、引用、Artifacts 工作區與專案設定；匯入時會安全合併且不覆蓋現有對話</span>
+                </div>
+                <div class="backup-btn-group">
+                  <button class="primary-btn" id="exportAllBackupJsonBtn" type="button">
+                    <i class="fa-solid fa-download"></i> 匯出完整備份 (.json)
+                  </button>
+                  <button class="secondary-btn" id="importBackupJsonBtn" type="button">
+                    <i class="fa-solid fa-upload"></i> 匯入備份還原
+                  </button>
+                  <input type="file" id="importBackupFileInput" accept=".json,application/json" hidden>
+                </div>
+              </div>
+            </div>
           </div>
           </div>
 

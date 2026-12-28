@@ -1251,6 +1251,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
           }
         }
         console.error("保存聊天數據失敗:", e);
+      } finally {
+        this.updateBackupStats?.();
       }
     }
 
@@ -1523,6 +1525,356 @@ function updateChatModelBadge(modelName, syncVision = true) {
       });
 
       this._initSelectionQuote();
+      this._initBackupControls();
+    }
+
+    _initBackupControls() {
+      const exportMdBtn = document.getElementById('exportCurrentChatMdBtn');
+      const exportJsonBtn = document.getElementById('exportAllBackupJsonBtn');
+      const importJsonBtn = document.getElementById('importBackupJsonBtn');
+      const importInput = document.getElementById('importBackupFileInput');
+
+      exportMdBtn?.addEventListener('click', () => {
+        if (this.isTemporaryChat) {
+          this.exportRoomAsMarkdown('__temporary__');
+        } else if (this.currentRoom && this.data[this.currentRoom]) {
+          this.exportRoomAsMarkdown(this.currentRoom);
+        } else {
+          showToast('目前沒有可匯出的聊天室喔～', 'warning');
+        }
+      });
+
+      exportJsonBtn?.addEventListener('click', () => this.exportAllBackupJson());
+
+      importJsonBtn?.addEventListener('click', () => {
+        if (AppState.isBusy()) {
+          showToast(`${AppState.getBusyReason()}，請稍候再匯入備份喔～`, 'warning');
+          return;
+        }
+        importInput?.click();
+      });
+
+      importInput?.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        await this.importBackupJsonFile(file);
+      });
+
+      document.getElementById('settingsBtn')?.addEventListener('click', () => {
+        this.updateBackupStats();
+      });
+    }
+
+    _sanitizeFilename(name, fallback = 'chat_export') {
+      const cleaned = String(name || '')
+        .replace(/[\\/:*?"<>|\r\n\t]+/g, '_')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 60);
+      return cleaned || fallback;
+    }
+
+    _triggerFileDownload(filename, content, mimeType = 'text/plain;charset=utf-8') {
+      const blob = new Blob([content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    updateBackupStats() {
+      const summaryEl = document.getElementById('backupStatsSummary');
+      if (!summaryEl) return;
+      const roomKeys = Object.keys(this.data || {});
+      let msgCount = 0;
+      roomKeys.forEach(k => {
+        msgCount += Array.isArray(this.data[k]?.messages) ? this.data[k].messages.length : 0;
+      });
+      let artifactCount = 0;
+      const artStore = window.app?.artifacts?.store;
+      if (artStore && typeof artStore === 'object') {
+        Object.values(artStore).forEach(list => {
+          if (Array.isArray(list)) artifactCount += list.length;
+        });
+      }
+      summaryEl.textContent = `本機已保存 ${roomKeys.length} 個聊天室・${msgCount} 則訊息・${artifactCount} 份工作區文件`;
+    }
+
+    exportRoomAsMarkdown(roomTitle) {
+      const isTemp = roomTitle === '__temporary__';
+      const roomObj = isTemp ? { messages: this.tempMessages } : this.data?.[roomTitle];
+      const messages = Array.isArray(roomObj?.messages) ? roomObj.messages : [];
+      if (messages.length === 0) {
+        showToast('這個聊天室還沒有對話紀錄可以匯出喔～', 'warning');
+        return;
+      }
+
+      const displayTitle = isTemp ? '暫時對話' : roomTitle;
+      const now = new Date();
+      const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const project = roomObj?.projectId ? window.app?.projects?.getProjectById?.(roomObj.projectId) : null;
+
+      const lines = [
+        `# ${displayTitle}`,
+        '',
+        `- 匯出時間：${timestamp}`,
+        `- 訊息數：${messages.length} 則`
+      ];
+      if (project?.name) {
+        lines.push(`- 所屬專案：${project.name}`);
+      }
+      lines.push('', '---', '');
+
+      messages.forEach((msg) => {
+        const isUser = msg.role === 'user';
+        lines.push(isUser ? '## 👤 使用者' : '## 🌙 月讀醬');
+        lines.push('');
+
+        if (msg.quote) {
+          const quoted = String(msg.quote)
+            .split('\n')
+            .map(l => `> ${l}`)
+            .join('\n');
+          lines.push(quoted, '');
+        }
+
+        if (Array.isArray(msg.images) && msg.images.length > 0) {
+          lines.push(`*[附上 ${msg.images.length} 張圖片]*`, '');
+        }
+
+        const thinking = String(msg.thinking || '').trim();
+        if (!isUser && thinking) {
+          lines.push('<details>', '<summary>深度思考過程</summary>', '', thinking, '', '</details>', '');
+        }
+
+        const bodyText = String(msg.text || '').trim();
+        if (bodyText) {
+          lines.push(bodyText, '');
+        }
+
+        if (Array.isArray(msg.sources) && msg.sources.length > 0) {
+          lines.push('**參考來源：**');
+          msg.sources.forEach((src) => {
+            const label = src?.title || src?.url || '來源';
+            if (src?.url && /^https?:\/\//i.test(src.url)) {
+              lines.push(`- [${label}](${src.url})`);
+            } else {
+              lines.push(`- ${label}`);
+            }
+          });
+          lines.push('');
+        }
+
+        lines.push('---', '');
+      });
+
+      const filename = `${this._sanitizeFilename(displayTitle, 'tsukuyomi_chat')}.md`;
+      this._triggerFileDownload(filename, lines.join('\n'), 'text/markdown;charset=utf-8');
+      showToast(`已匯出「${displayTitle}」為 Markdown 檔案`, 'success');
+    }
+
+    async exportAllBackupJson() {
+      let projectsSnapshot = [];
+      try {
+        const res = await fetch('/api/projects');
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.projects)) {
+            projectsSnapshot = data.projects.map(p => ({
+              id: p.id,
+              name: p.name,
+              instructions: p.instructions || '',
+              memory_scope: p.memory_scope || 'project',
+              override_persona: Boolean(p.override_persona)
+            }));
+          }
+        }
+      } catch {
+        // 離線或 API 暫時不可用時仍照常備份本機對話與工作區
+      }
+
+      const artifactsSnapshot = window.app?.artifacts?.store || {};
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
+
+      const payload = {
+        schema: 'tsukuyomi-chat-backup',
+        version: 1,
+        exportedAt: now.toISOString(),
+        chatData: this.data || {},
+        artifacts: artifactsSnapshot,
+        projects: projectsSnapshot
+      };
+
+      const filename = `tsukuyomi_backup_${stamp}.json`;
+      this._triggerFileDownload(filename, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
+
+      const roomCount = Object.keys(payload.chatData).length;
+      showToast(`已匯出完整備份（${roomCount} 個聊天室）`, 'success');
+    }
+
+    _uniqueImportRoomTitle(baseTitle) {
+      if (!this.data[baseTitle]) return baseTitle;
+      let candidate = `${baseTitle} (匯入)`;
+      let idx = 2;
+      while (this.data[candidate]) {
+        candidate = `${baseTitle} (匯入 ${idx})`;
+        idx++;
+      }
+      return candidate;
+    }
+
+    async importBackupJsonFile(file) {
+      let parsed;
+      try {
+        const rawText = await file.text();
+        parsed = JSON.parse(rawText);
+      } catch {
+        showToast('備份檔案格式無效，無法解析 JSON', 'error');
+        return;
+      }
+
+      if (!parsed || typeof parsed !== 'object') {
+        showToast('備份檔案內容格式不正確', 'error');
+        return;
+      }
+
+      // 相容完整備份格式與舊版純 tsukuyomi_chat_data 物件
+      let incomingChats = null;
+      let incomingArtifacts = {};
+      let incomingProjects = [];
+
+      if (parsed.schema === 'tsukuyomi-chat-backup' && parsed.chatData && typeof parsed.chatData === 'object') {
+        incomingChats = parsed.chatData;
+        incomingArtifacts = parsed.artifacts && typeof parsed.artifacts === 'object' ? parsed.artifacts : {};
+        incomingProjects = Array.isArray(parsed.projects) ? parsed.projects : [];
+      } else {
+        const validRoomEntries = Object.entries(parsed).filter(
+          ([, v]) => v && typeof v === 'object' && Array.isArray(v.messages)
+        );
+        if (validRoomEntries.length > 0) {
+          incomingChats = Object.fromEntries(validRoomEntries);
+        }
+      }
+
+      if (!incomingChats || Object.keys(incomingChats).length === 0) {
+        showToast('檔案中找不到可匯入的聊天室紀錄', 'warning');
+        return;
+      }
+
+      const incomingRoomKeys = Object.keys(incomingChats);
+      let incomingMsgCount = 0;
+      incomingRoomKeys.forEach(k => {
+        if (Array.isArray(incomingChats[k]?.messages)) {
+          incomingMsgCount += incomingChats[k].messages.length;
+        }
+      });
+
+      let incomingArtifactCount = 0;
+      Object.values(incomingArtifacts).forEach(list => {
+        if (Array.isArray(list)) incomingArtifactCount += list.length;
+      });
+
+      const ok = await showCustomConfirm({
+        title: '確認匯入聊天紀錄備份',
+        message: `此備份包含 ${incomingRoomKeys.length} 個聊天室（共 ${incomingMsgCount} 則訊息）與 ${incomingArtifactCount} 份工作區文件。\n匯入將安全合併至現有紀錄（同名聊天室會自動加上「匯入」標記，不會覆蓋既有對話），確定要繼續嗎？`,
+        confirmText: '確認匯入',
+        cancelText: '取消'
+      });
+      if (!ok) return;
+
+      // 若備份內含專案設定且目前資料庫尚未存在對應 ID，自動重建專案並對應新 ID
+      const projectIdRemap = {};
+      const projMgr = window.app?.projects;
+      if (incomingProjects.length > 0 && projMgr) {
+        const existingIds = new Set((projMgr.projects || []).map(p => p.id));
+        for (const p of incomingProjects) {
+          if (!p?.id || existingIds.has(p.id)) {
+            if (p?.id) projectIdRemap[p.id] = p.id;
+            continue;
+          }
+          try {
+            const res = await fetch('/api/projects', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                name: String(p.name || '匯入專案').slice(0, 80),
+                instructions: String(p.instructions || ''),
+                memory_scope: p.memory_scope === 'global' ? 'global' : 'project',
+                override_persona: Boolean(p.override_persona)
+              })
+            });
+            const data = await res.json();
+            if (res.ok && data?.project?.id) {
+              projectIdRemap[p.id] = data.project.id;
+            }
+          } catch {
+            // 忽略單一專案重建失敗，對應聊天室將轉為一般聊天室
+          }
+        }
+      }
+
+      let importedRooms = 0;
+      const roomTitleMap = {};
+
+      incomingRoomKeys.forEach((origTitle) => {
+        const rawRoom = incomingChats[origTitle];
+        if (!rawRoom || typeof rawRoom !== 'object' || !Array.isArray(rawRoom.messages)) return;
+
+        const targetTitle = this._uniqueImportRoomTitle(origTitle);
+        const mappedProjectId = rawRoom.projectId ? (projectIdRemap[rawRoom.projectId] || undefined) : undefined;
+
+        this.data[targetTitle] = {
+          messages: JSON.parse(JSON.stringify(rawRoom.messages)),
+          pinned: Boolean(rawRoom.pinned),
+          needsHistorySync: true,
+          ...(mappedProjectId ? { projectId: mappedProjectId } : {})
+        };
+        roomTitleMap[origTitle] = targetTitle;
+        importedRooms++;
+      });
+
+      // 合併工作區 Artifacts
+      let importedArtifacts = 0;
+      const artMgr = window.app?.artifacts;
+      if (artMgr && incomingArtifacts && typeof incomingArtifacts === 'object') {
+        Object.entries(incomingArtifacts).forEach(([origRoomKey, list]) => {
+          if (!Array.isArray(list) || list.length === 0) return;
+          const mappedRoomKey = roomTitleMap[origRoomKey] || origRoomKey;
+          if (!Array.isArray(artMgr.store[mappedRoomKey])) {
+            artMgr.store[mappedRoomKey] = [];
+          }
+          const existingIds = new Set(artMgr.store[mappedRoomKey].map(a => a.id));
+          list.forEach((art) => {
+            if (!art || typeof art !== 'object' || !Array.isArray(art.versions)) return;
+            const cloned = JSON.parse(JSON.stringify(art));
+            if (!cloned.id || existingIds.has(cloned.id)) {
+              cloned.id = `art_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+            }
+            artMgr.store[mappedRoomKey].push(cloned);
+            importedArtifacts++;
+          });
+        });
+        artMgr._saveStore();
+      }
+
+      this.saveData();
+      this.renderSidebar();
+      await projMgr?.loadProjects?.();
+      this.updateBackupStats();
+
+      showToast(
+        `備份匯入完成：新增 ${importedRooms} 個聊天室` +
+          (importedArtifacts > 0 ? `與 ${importedArtifacts} 份工作區文件` : ''),
+        'success',
+        3200
+      );
     }
 
     _initSelectionQuote() {
@@ -1776,6 +2128,12 @@ function updateChatModelBadge(modelName, syncVision = true) {
         title.className = 'chat-title';
         title.textContent = item.title;
 
+        const exportBtn = document.createElement('button');
+        exportBtn.type = 'button';
+        exportBtn.className = 'export-room-btn';
+        exportBtn.title = '匯出此聊天室 (.md)';
+        exportBtn.innerHTML = '<i class="fa-solid fa-download"></i>';
+
         const pinBtn = document.createElement('button');
         pinBtn.type = 'button';
         pinBtn.className = 'pin-btn';
@@ -1796,7 +2154,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
           countBadge.title = `此聊天室有 ${item.matchCount} 則相符訊息`;
           rowTop.appendChild(countBadge);
         }
-        rowTop.append(pinBtn, deleteBtn);
+        rowTop.append(exportBtn, pinBtn, deleteBtn);
         li.appendChild(rowTop);
 
         if (item.matchedSnippet) {
@@ -1807,8 +2165,13 @@ function updateChatModelBadge(modelName, syncVision = true) {
         }
 
         li.addEventListener('click', (e) => {
-          if (e.target.closest('.pin-btn, .delete-btn')) return;
+          if (e.target.closest('.export-room-btn, .pin-btn, .delete-btn')) return;
           this.selectRoom(item.title, item.matchedMsgIndex);
+        });
+
+        exportBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.exportRoomAsMarkdown(item.title);
         });
 
         pinBtn.addEventListener('click', (e) => {
@@ -4730,6 +5093,16 @@ function updateChatModelBadge(modelName, syncVision = true) {
         right.style.alignItems = 'center';
         right.style.gap = '8px';
 
+        const exportBtn = document.createElement('button');
+        exportBtn.type = 'button';
+        exportBtn.className = 'project-file-row-del';
+        exportBtn.title = '匯出此對話 (.md)';
+        exportBtn.innerHTML = '<i class="fa-solid fa-download"></i>';
+        exportBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.chatManager.exportRoomAsMarkdown(title);
+        });
+
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'project-file-row-del';
@@ -4754,7 +5127,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
         const chevron = document.createElement('i');
         chevron.className = 'fa-solid fa-chevron-right project-room-row-chevron';
 
-        right.append(delBtn, chevron);
+        right.append(exportBtn, delBtn, chevron);
         li.append(left, right);
         li.addEventListener('click', () => {
           this.chatManager.selectRoom(title);
@@ -5975,6 +6348,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
     updateIntimacyDisplay();
     syncIntimacyFromServer();
+    chatManager.updateBackupStats();
   });
 })();
 

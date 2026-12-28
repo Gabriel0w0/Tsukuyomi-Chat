@@ -6726,3 +6726,70 @@ body.light-mode .text-quote-btn:hover {
   max-height: 120px;
   overflow-y: auto;
 }
+
+/* ==================== 聊天紀錄匯出與備份 ==================== */
+.export-room-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0 5px;
+  color: var(--text-tertiary);
+  font-size: 0.88em;
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.chat-item:hover .export-room-btn,
+.chat-item.active .export-room-btn,
+.export-room-btn:focus-visible {
+  opacity: 1;
+}
+
+.export-room-btn:hover {
+  color: var(--accent-purple);
+  transform: scale(1.08);
+}
+
+.backup-summary-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(158, 134, 255, 0.25);
+  background: rgba(158, 134, 255, 0.08);
+}
+
+.backup-summary-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.backup-summary-left i {
+  color: #b69df8;
+}
+
+.backup-summary-hint {
+  font-size: 0.78rem;
+  color: var(--text-tertiary);
+}
+
+.backup-item {
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.backup-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
