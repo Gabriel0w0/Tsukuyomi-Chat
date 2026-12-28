@@ -2878,7 +2878,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
         const indicator = document.createElement('div');
         indicator.id = 'typing-indicator';
         indicator.className = 'chat-message bot typing-indicator hidden';
-        indicator.innerHTML = '<div class="wave-dots"><span></span><span></span><span></span></div>';
+        indicator.innerHTML =
+          '<div class="wave-dots"><span></span><span></span><span></span></div>' +
+          '<span class="typing-status-text">月讀醬正在思考中...</span>';
         this.chatMessages.appendChild(indicator);
         this.typingIndicator = indicator;
       } else {
@@ -3032,6 +3034,12 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
     showTyping() {
       if (this.typingIndicator) {
+        const statusEl = this.typingIndicator.querySelector('.typing-status-text');
+        if (statusEl) {
+          statusEl.textContent = this.useWebSearch
+            ? '月讀醬正在翻閱網路資料中...'
+            : '月讀醬正在思考中...';
+        }
         this.typingIndicator.classList.remove('hidden');
         this.chatMessages.appendChild(this.typingIndicator);
         this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
@@ -5404,7 +5412,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       roomTitles.forEach(title => {
         const isTitling = this.chatManager.autoTitlingRooms?.has(title);
         const li = document.createElement('li');
-        li.className = 'project-room-row';
+        li.className = 'project-room-row' + (isTitling ? ' is-titling' : '');
 
         const left = document.createElement('div');
         left.className = 'project-room-row-left';
@@ -5413,6 +5421,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
         icon.className = 'fa-regular fa-message';
 
         const titleSpan = document.createElement('span');
+        titleSpan.className = 'project-room-title';
         titleSpan.textContent = isTitling ? `${title}（命名中…）` : title;
         titleSpan.style.overflow = 'hidden';
         titleSpan.style.textOverflow = 'ellipsis';

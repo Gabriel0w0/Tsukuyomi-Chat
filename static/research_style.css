@@ -1251,11 +1251,57 @@ body.light-theme summary.chat-thinking-summary.is-thinking span {
   max-width: fit-content;
   display: flex;
   align-items: center;
+  gap: 10px;
   min-height: 28px;
 }
 
 .typing-indicator.hidden {
   display: none !important;
+}
+
+.typing-status-text {
+  font-size: 0.86rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  background: linear-gradient(
+    90deg,
+    rgba(161, 161, 170, 0.42) 0%,
+    rgba(161, 161, 170, 0.48) 32%,
+    #ffffff 50%,
+    rgba(161, 161, 170, 0.48) 68%,
+    rgba(161, 161, 170, 0.42) 100%
+  );
+  background-size: 240% 100%;
+  background-position: 110% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: thinkingTextSweep 2.1s linear infinite;
+  user-select: none;
+}
+
+body.light-theme .typing-status-text {
+  background: linear-gradient(
+    90deg,
+    rgba(82, 82, 91, 0.38) 0%,
+    rgba(82, 82, 91, 0.45) 32%,
+    #5b21b6 50%,
+    rgba(82, 82, 91, 0.45) 68%,
+    rgba(82, 82, 91, 0.38) 100%
+  );
+  background-size: 240% 100%;
+  background-position: 110% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .typing-status-text {
+    animation: none;
+  }
 }
 
 .wave-dots {
@@ -6917,9 +6963,48 @@ body.light-theme .chat-more-btn:hover {
   margin-right: 2px;
 }
 
-.chat-item.is-titling .chat-title {
-  opacity: 0.72;
-  font-style: italic;
+.chat-item.is-titling .chat-title,
+.project-room-row.is-titling .project-room-title {
+  background: linear-gradient(
+    90deg,
+    rgba(161, 161, 170, 0.42) 0%,
+    rgba(161, 161, 170, 0.48) 32%,
+    #ffffff 50%,
+    rgba(161, 161, 170, 0.48) 68%,
+    rgba(161, 161, 170, 0.42) 100%
+  );
+  background-size: 240% 100%;
+  background-position: 110% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: thinkingTextSweep 2.1s linear infinite;
+}
+
+body.light-theme .chat-item.is-titling .chat-title,
+body.light-theme .project-room-row.is-titling .project-room-title {
+  background: linear-gradient(
+    90deg,
+    rgba(82, 82, 91, 0.38) 0%,
+    rgba(82, 82, 91, 0.45) 32%,
+    #5b21b6 50%,
+    rgba(82, 82, 91, 0.45) 68%,
+    rgba(82, 82, 91, 0.38) 100%
+  );
+  background-size: 240% 100%;
+  background-position: 110% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-item.is-titling .chat-title,
+  .project-room-row.is-titling .project-room-title {
+    animation: none;
+  }
 }
 
 /* 側邊欄「⋯」浮動操作選單 */
