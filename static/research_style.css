@@ -5834,11 +5834,18 @@ body.light-theme .topnav .temp-chat-btn.active {
 }
 
 /* ==================== Context Window Inspector（右上角進度環 + 彈出面板） ==================== */
-.context-inspector-wrapper {
+.input-top-right-tools {
   position: absolute;
   bottom: calc(100% + 6px);
   right: 6px;
   z-index: 155;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.context-inspector-wrapper {
+  position: relative;
   display: inline-flex;
   align-items: center;
 }
@@ -7282,6 +7289,10 @@ body.light-mode .citation-code-txt {
 }
 
 /* ==================== 進階推論參數預設檔（Temperature / Top-P） ==================== */
+#voiceInputBtn.hidden {
+  display: none !important;
+}
+
 .inference-params-wrapper {
   position: relative;
   display: inline-flex;
@@ -7290,22 +7301,39 @@ body.light-mode .citation-code-txt {
 
 .inference-params-btn {
   position: relative;
+  padding: 4px 9px;
+  gap: 5px;
+  font-size: 0.78rem;
+}
+
+.inference-params-btn i {
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+
+.inference-btn-label {
+  line-height: 1;
 }
 
 .inference-params-btn.is-custom-active {
-  color: var(--accent-purple);
+  color: #c4b5fd;
   background: rgba(158, 134, 255, 0.14);
+  border-color: rgba(158, 134, 255, 0.35);
+}
+
+body.light-theme .inference-params-btn.is-custom-active {
+  color: #6d28d9;
+  background: rgba(124, 92, 255, 0.12);
+  border-color: rgba(124, 92, 255, 0.32);
 }
 
 .inference-custom-dot {
-  position: absolute;
-  top: 5px;
-  right: 5px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--accent-purple);
   box-shadow: 0 0 6px rgba(158, 134, 255, 0.75);
+  flex-shrink: 0;
 }
 
 .inference-custom-dot.hidden {
@@ -7314,7 +7342,7 @@ body.light-mode .citation-code-txt {
 
 .inference-params-popover {
   position: absolute;
-  bottom: calc(100% + 16px);
+  bottom: calc(100% + 10px);
   right: 0;
   left: auto;
   width: 320px;

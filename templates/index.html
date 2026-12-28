@@ -384,70 +384,140 @@
                 </div>
               </div>
 
-              <!-- 右上角 Context Window Inspector 圓形進度環與彈出面板 -->
-              <div class="context-inspector-wrapper">
-                <button type="button" id="contextInspectorBtn" class="context-ring-btn" title="Context Window Inspector（點擊查看 Token 占用）" aria-expanded="false">
-                  <svg class="context-ring-svg" viewBox="0 0 28 28" width="20" height="20" aria-hidden="true">
-                    <circle class="context-ring-track" cx="14" cy="14" r="10.5"></circle>
-                    <circle class="context-ring-progress" id="contextRingProgress" cx="14" cy="14" r="10.5"></circle>
-                  </svg>
-                  <span id="contextRingPctLabel" class="context-ring-pct">0%</span>
-                </button>
+              <!-- 右上角推論狀態列：推論參數預設檔 + Context Window Inspector -->
+              <div class="input-top-right-tools">
+                <!-- 進階推論參數預設檔與微調（Temperature / Top-P） -->
+                <div class="inference-params-wrapper">
+                  <button type="button" id="inferenceParamsBtn" class="context-ring-btn inference-params-btn" title="推論參數預設檔（Temperature / Top-P）" aria-expanded="false">
+                    <i class="fa-solid fa-sliders"></i>
+                    <span id="inferencePresetShortLabel" class="inference-btn-label">平衡</span>
+                    <span class="inference-custom-dot hidden" id="inferenceCustomDot"></span>
+                  </button>
 
-                <div id="contextInspectorPopover" class="context-inspector-popover hidden" role="dialog" aria-label="Context Inspector">
-                  <div class="ctx-inspector-header">
-                    <div class="ctx-inspector-title">
-                      <i class="fa-solid fa-chart-pie"></i>
-                      <span>Context Inspector</span>
+                  <div id="inferenceParamsPopover" class="inference-params-popover hidden" role="dialog" aria-label="推論參數設定">
+                    <div class="inference-popover-header">
+                      <div class="inference-popover-title">
+                        <i class="fa-solid fa-sliders"></i>
+                        <span>推論參數預設檔</span>
+                      </div>
+                      <button type="button" id="chatInferenceResetBtn" class="inference-reset-btn" title="還原預設（平衡日常）">
+                        重設
+                      </button>
                     </div>
-                    <span class="ctx-inspector-badge" id="ctxInspectorStatus">即時監控</span>
-                  </div>
 
-                  <div class="ctx-inspector-headline">
-                    <div class="ctx-headline-tokens">
-                      <strong id="ctxUsedTokens">0</strong>
-                      <span>/ <span id="ctxMaxTokens">8,192</span> tokens</span>
+                    <div class="inference-presets-grid" id="chatInferencePresets">
+                      <button type="button" class="inference-preset-card" data-preset="precise">
+                        <span class="preset-card-name">精準嚴謹</span>
+                        <span class="preset-card-desc">程式／RAG 核對</span>
+                        <span class="preset-card-vals">T 0.15 · P 0.70</span>
+                      </button>
+                      <button type="button" class="inference-preset-card active" data-preset="balanced">
+                        <span class="preset-card-name">平衡日常</span>
+                        <span class="preset-card-desc">預設自然對話</span>
+                        <span class="preset-card-vals">T 0.35 · P 0.85</span>
+                      </button>
+                      <button type="button" class="inference-preset-card" data-preset="creative">
+                        <span class="preset-card-name">創意發想</span>
+                        <span class="preset-card-desc">寫作／腦力激盪</span>
+                        <span class="preset-card-vals">T 0.80 · P 0.95</span>
+                      </button>
+                      <button type="button" class="inference-preset-card" data-preset="deterministic">
+                        <span class="preset-card-name">極致確定</span>
+                        <span class="preset-card-desc">高穩定重現輸出</span>
+                        <span class="preset-card-vals">T 0.00 · P 0.50</span>
+                      </button>
                     </div>
-                    <div class="ctx-headline-pct" id="ctxUsagePercent">0.0%</div>
+
+                    <div class="inference-sliders-box">
+                      <div class="inference-slider-row">
+                        <div class="inference-slider-label">
+                          <span>Temperature（隨機度）</span>
+                          <strong id="chatTempValue">0.35</strong>
+                        </div>
+                        <input type="range" id="chatTempSlider" min="0" max="1.5" step="0.05" value="0.35">
+                      </div>
+
+                      <div class="inference-slider-row">
+                        <div class="inference-slider-label">
+                          <span>Top-P（核採樣）</span>
+                          <strong id="chatTopPValue">0.85</strong>
+                        </div>
+                        <input type="range" id="chatTopPSlider" min="0.1" max="1.0" step="0.05" value="0.85">
+                      </div>
+                    </div>
+
+                    <div class="inference-popover-footer">
+                      <span class="inference-active-pill" id="chatPresetBadge">平衡日常</span>
+                      <span class="inference-footer-hint">即時生效並自動同步至設定</span>
+                    </div>
                   </div>
+                </div>
 
-                  <div class="ctx-progress-bar" aria-label="Context token distribution">
-                    <div class="ctx-seg seg-system" id="ctxBarSystem" style="width: 0%"></div>
-                    <div class="ctx-seg seg-history" id="ctxBarHistory" style="width: 0%"></div>
-                    <div class="ctx-seg seg-memory" id="ctxBarMemory" style="width: 0%"></div>
-                    <div class="ctx-seg seg-rag" id="ctxBarRag" style="width: 0%"></div>
-                    <div class="ctx-seg seg-current" id="ctxBarCurrent" style="width: 0%"></div>
-                  </div>
+                <!-- Context Window Inspector 圓形進度環與彈出面板 -->
+                <div class="context-inspector-wrapper">
+                  <button type="button" id="contextInspectorBtn" class="context-ring-btn" title="Context Window Inspector（點擊查看 Token 占用）" aria-expanded="false">
+                    <svg class="context-ring-svg" viewBox="0 0 28 28" width="20" height="20" aria-hidden="true">
+                      <circle class="context-ring-track" cx="14" cy="14" r="10.5"></circle>
+                      <circle class="context-ring-progress" id="contextRingProgress" cx="14" cy="14" r="10.5"></circle>
+                    </svg>
+                    <span id="contextRingPctLabel" class="context-ring-pct">0%</span>
+                  </button>
 
-                  <ul class="ctx-breakdown-list">
-                    <li>
-                      <span class="ctx-row-label"><span class="ctx-dot seg-system"></span>System Prompt</span>
-                      <span class="ctx-row-val" id="ctxValSystem">0</span>
-                    </li>
-                    <li>
-                      <span class="ctx-row-label"><span class="ctx-dot seg-history"></span>Chat History</span>
-                      <span class="ctx-row-val" id="ctxValHistory">0</span>
-                    </li>
-                    <li>
-                      <span class="ctx-row-label"><span class="ctx-dot seg-memory"></span>Long-term Memory</span>
-                      <span class="ctx-row-val" id="ctxValMemory">0</span>
-                    </li>
-                    <li>
-                      <span class="ctx-row-label"><span class="ctx-dot seg-rag"></span>Retrieved Documents</span>
-                      <span class="ctx-row-val" id="ctxValRag">0</span>
-                    </li>
-                    <li>
-                      <span class="ctx-row-label"><span class="ctx-dot seg-current"></span>Current Message</span>
-                      <span class="ctx-row-val" id="ctxValCurrent">0</span>
-                    </li>
-                    <li>
-                      <span class="ctx-row-label"><span class="ctx-dot seg-remaining"></span>Remaining Context</span>
-                      <span class="ctx-row-val" id="ctxValRemaining">8,192</span>
-                    </li>
-                  </ul>
+                  <div id="contextInspectorPopover" class="context-inspector-popover hidden" role="dialog" aria-label="Context Inspector">
+                    <div class="ctx-inspector-header">
+                      <div class="ctx-inspector-title">
+                        <i class="fa-solid fa-chart-pie"></i>
+                        <span>Context Inspector</span>
+                      </div>
+                      <span class="ctx-inspector-badge" id="ctxInspectorStatus">即時監控</span>
+                    </div>
 
-                  <div class="ctx-inspector-footer">
-                    <span id="ctxModelName">Gemma</span> · Context usage
+                    <div class="ctx-inspector-headline">
+                      <div class="ctx-headline-tokens">
+                        <strong id="ctxUsedTokens">0</strong>
+                        <span>/ <span id="ctxMaxTokens">8,192</span> tokens</span>
+                      </div>
+                      <div class="ctx-headline-pct" id="ctxUsagePercent">0.0%</div>
+                    </div>
+
+                    <div class="ctx-progress-bar" aria-label="Context token distribution">
+                      <div class="ctx-seg seg-system" id="ctxBarSystem" style="width: 0%"></div>
+                      <div class="ctx-seg seg-history" id="ctxBarHistory" style="width: 0%"></div>
+                      <div class="ctx-seg seg-memory" id="ctxBarMemory" style="width: 0%"></div>
+                      <div class="ctx-seg seg-rag" id="ctxBarRag" style="width: 0%"></div>
+                      <div class="ctx-seg seg-current" id="ctxBarCurrent" style="width: 0%"></div>
+                    </div>
+
+                    <ul class="ctx-breakdown-list">
+                      <li>
+                        <span class="ctx-row-label"><span class="ctx-dot seg-system"></span>System Prompt</span>
+                        <span class="ctx-row-val" id="ctxValSystem">0</span>
+                      </li>
+                      <li>
+                        <span class="ctx-row-label"><span class="ctx-dot seg-history"></span>Chat History</span>
+                        <span class="ctx-row-val" id="ctxValHistory">0</span>
+                      </li>
+                      <li>
+                        <span class="ctx-row-label"><span class="ctx-dot seg-memory"></span>Long-term Memory</span>
+                        <span class="ctx-row-val" id="ctxValMemory">0</span>
+                      </li>
+                      <li>
+                        <span class="ctx-row-label"><span class="ctx-dot seg-rag"></span>Retrieved Documents</span>
+                        <span class="ctx-row-val" id="ctxValRag">0</span>
+                      </li>
+                      <li>
+                        <span class="ctx-row-label"><span class="ctx-dot seg-current"></span>Current Message</span>
+                        <span class="ctx-row-val" id="ctxValCurrent">0</span>
+                      </li>
+                      <li>
+                        <span class="ctx-row-label"><span class="ctx-dot seg-remaining"></span>Remaining Context</span>
+                        <span class="ctx-row-val" id="ctxValRemaining">8,192</span>
+                      </li>
+                    </ul>
+
+                    <div class="ctx-inspector-footer">
+                      <span id="ctxModelName">Gemma</span> · Context usage
+                    </div>
                   </div>
                 </div>
               </div>
@@ -487,77 +557,11 @@
                 </div>
               </div>
 
-              <!-- 進階推論參數預設檔與微調（Temperature / Top-P） -->
-              <div class="inference-params-wrapper">
-                <button type="button" id="inferenceParamsBtn" class="icon-btn inference-params-btn" title="推論參數預設檔（Temperature / Top-P）" aria-expanded="false">
-                  <i class="fa-solid fa-sliders"></i>
-                  <span class="inference-custom-dot hidden" id="inferenceCustomDot"></span>
-                </button>
-
-                <div id="inferenceParamsPopover" class="inference-params-popover hidden" role="dialog" aria-label="推論參數設定">
-                  <div class="inference-popover-header">
-                    <div class="inference-popover-title">
-                      <i class="fa-solid fa-sliders"></i>
-                      <span>推論參數預設檔</span>
-                    </div>
-                    <button type="button" id="chatInferenceResetBtn" class="inference-reset-btn" title="還原預設（平衡日常）">
-                      重設
-                    </button>
-                  </div>
-
-                  <div class="inference-presets-grid" id="chatInferencePresets">
-                    <button type="button" class="inference-preset-card" data-preset="precise">
-                      <span class="preset-card-name">精準嚴謹</span>
-                      <span class="preset-card-desc">程式／RAG 核對</span>
-                      <span class="preset-card-vals">T 0.15 · P 0.70</span>
-                    </button>
-                    <button type="button" class="inference-preset-card active" data-preset="balanced">
-                      <span class="preset-card-name">平衡日常</span>
-                      <span class="preset-card-desc">預設自然對話</span>
-                      <span class="preset-card-vals">T 0.35 · P 0.85</span>
-                    </button>
-                    <button type="button" class="inference-preset-card" data-preset="creative">
-                      <span class="preset-card-name">創意發想</span>
-                      <span class="preset-card-desc">寫作／腦力激盪</span>
-                      <span class="preset-card-vals">T 0.80 · P 0.95</span>
-                    </button>
-                    <button type="button" class="inference-preset-card" data-preset="deterministic">
-                      <span class="preset-card-name">極致確定</span>
-                      <span class="preset-card-desc">高穩定重現輸出</span>
-                      <span class="preset-card-vals">T 0.00 · P 0.50</span>
-                    </button>
-                  </div>
-
-                  <div class="inference-sliders-box">
-                    <div class="inference-slider-row">
-                      <div class="inference-slider-label">
-                        <span>Temperature（隨機度）</span>
-                        <strong id="chatTempValue">0.35</strong>
-                      </div>
-                      <input type="range" id="chatTempSlider" min="0" max="1.5" step="0.05" value="0.35">
-                    </div>
-
-                    <div class="inference-slider-row">
-                      <div class="inference-slider-label">
-                        <span>Top-P（核採樣）</span>
-                        <strong id="chatTopPValue">0.85</strong>
-                      </div>
-                      <input type="range" id="chatTopPSlider" min="0.1" max="1.0" step="0.05" value="0.85">
-                    </div>
-                  </div>
-
-                  <div class="inference-popover-footer">
-                    <span class="inference-active-pill" id="chatPresetBadge">平衡日常</span>
-                    <span class="inference-footer-hint">即時生效並自動同步至設定</span>
-                  </div>
-                </div>
-              </div>
-
               <button id="webSearchToggleBtn" class="icon-btn" title="開啟聯網搜尋" type="button">
                 <i class="fa-solid fa-globe"></i>
               </button>
 
-              <button id="voiceInputBtn" class="icon-btn" title="語音輸入" type="button">
+              <button id="voiceInputBtn" class="icon-btn hidden" title="語音輸入" type="button">
                 <i class="fa fa-microphone"></i>
               </button>
               <button id="sendBtn" class="icon-btn" title="送出" type="button">

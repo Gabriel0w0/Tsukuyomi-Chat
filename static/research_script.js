@@ -1400,9 +1400,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
           );
         });
       }
-      // Thinking Level 切換選單 (Instant / Auto / Deep Thinking)
+      // Thinking Level 切換選單 (Instant / Auto / Thinking)
       const updateThinkingUI = (level) => {
-        const labels = { instant: 'Instant', auto: 'Auto', deep: 'Deep Thinking' };
+        const labels = { instant: 'Instant', auto: 'Auto', deep: 'Thinking' };
         this.thinkingLevel = labels[level] ? level : 'auto';
         localStorage.setItem('tsukuyomi_thinking_level', this.thinkingLevel);
 
@@ -7108,10 +7108,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
   const SETTINGS_KEY = 'tsukuyomi_settings';
 
   const INFERENCE_PRESETS = {
-    precise: { label: '精準嚴謹', temperature: 0.15, topP: 0.70 },
-    balanced: { label: '平衡日常', temperature: 0.35, topP: 0.85 },
-    creative: { label: '創意發想', temperature: 0.80, topP: 0.95 },
-    deterministic: { label: '極致確定', temperature: 0.00, topP: 0.50 }
+    precise: { label: '精準嚴謹', shortLabel: '精準', temperature: 0.15, topP: 0.70 },
+    balanced: { label: '平衡日常', shortLabel: '平衡', temperature: 0.35, topP: 0.85 },
+    creative: { label: '創意發想', shortLabel: '創意', temperature: 0.80, topP: 0.95 },
+    deterministic: { label: '極致確定', shortLabel: '確定', temperature: 0.00, topP: 0.50 }
   };
 
   function clampSampling(value, min, max, fallback) {
@@ -7136,11 +7136,16 @@ function updateChatModelBadge(modelName, syncVision = true) {
     return INFERENCE_PRESETS[presetKey]?.label || '自訂';
   }
 
+  function getPresetShortLabel(presetKey) {
+    return INFERENCE_PRESETS[presetKey]?.shortLabel || '自訂';
+  }
+
   function syncInferenceParamsUI(temperature, topP) {
     const temp = clampSampling(temperature, 0.0, 1.5, 0.35);
     const tp = clampSampling(topP, 0.1, 1.0, 0.85);
     const presetKey = detectInferencePreset(temp, tp);
     const presetLabel = getPresetDisplayLabel(presetKey);
+    const shortLabel = getPresetShortLabel(presetKey);
     const tempStr = temp.toFixed(2);
     const topPStr = tp.toFixed(2);
 
@@ -7150,12 +7155,13 @@ function updateChatModelBadge(modelName, syncVision = true) {
       preset: presetKey
     };
 
-    // 同步聊天工具列彈出面板
+    // 同步聊天右上角工具列與彈出面板
     const chatTempSlider = document.getElementById('chatTempSlider');
     const chatTempValue = document.getElementById('chatTempValue');
     const chatTopPSlider = document.getElementById('chatTopPSlider');
     const chatTopPValue = document.getElementById('chatTopPValue');
     const chatPresetBadge = document.getElementById('chatPresetBadge');
+    const shortLabelEl = document.getElementById('inferencePresetShortLabel');
     const paramsBtn = document.getElementById('inferenceParamsBtn');
     const customDot = document.getElementById('inferenceCustomDot');
 
@@ -7164,6 +7170,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
     if (chatTopPSlider) chatTopPSlider.value = topPStr;
     if (chatTopPValue) chatTopPValue.textContent = topPStr;
     if (chatPresetBadge) chatPresetBadge.textContent = presetLabel;
+    if (shortLabelEl) shortLabelEl.textContent = shortLabel;
 
     document.querySelectorAll('#chatInferencePresets .inference-preset-card').forEach((card) => {
       card.classList.toggle('active', card.dataset.preset === presetKey);
