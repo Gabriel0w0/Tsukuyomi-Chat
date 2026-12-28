@@ -164,6 +164,12 @@ class UserSettings(BaseModel):
     maxMemory: int = MAX_MEMORY
     maxFactsPerUser: int = MAX_FACTS_PER_USER
     autoGenerateTitle: bool = True
+    temperature: float = 0.35
+    topP: float = Field(
+        default=0.85,
+        validation_alias=AliasChoices("topP", "top_p"),
+    )
+    inferencePreset: Optional[str] = "balanced"
 
     @field_validator("fontSize", "maxTokens", "maxMemory", "maxFactsPerUser", mode="before")
     @classmethod
@@ -182,7 +188,20 @@ class UserSettings(BaseModel):
         except (TypeError, ValueError):
             return fallback
 
-    @field_validator("theme", "smartLLM", "smallLLM", "memoryLLM", "tavilyApiKey", mode="before")
+    @field_validator("temperature", "topP", mode="before")
+    @classmethod
+    def coerce_sampling_float(cls, v: Any, info: ValidationInfo) -> float:
+        is_temp = info.field_name == "temperature"
+        fallback = 0.35 if is_temp else 0.85
+        lo, hi = (0.0, 2.0) if is_temp else (0.05, 1.0)
+        try:
+            if v is None or (isinstance(v, str) and not v.strip()):
+                return fallback
+            return round(max(lo, min(hi, float(v))), 2)
+        except (TypeError, ValueError):
+            return fallback
+
+    @field_validator("theme", "smartLLM", "smallLLM", "memoryLLM", "tavilyApiKey", "inferencePreset", mode="before")
     @classmethod
     def coerce_str(cls, v: Any, info: ValidationInfo) -> Optional[str]:
         if info.field_name == "tavilyApiKey":
@@ -193,6 +212,7 @@ class UserSettings(BaseModel):
             "smartLLM": RESEARCH_MODEL,
             "smallLLM": CHAT_MODEL,
             "memoryLLM": MEMORY_MODEL_ID,
+            "inferencePreset": "balanced",
         }
         fallback = defaults.get(info.field_name or "", "")
         if v is None or not str(v).strip():
@@ -217,6 +237,8 @@ class ChatPayload(BaseModel):
     history_override: Optional[List[Dict[str, str]]] = None
     temporary: bool = False
     project_id: Optional[str] = None
+    temperature: Optional[float] = None
+    top_p: Optional[float] = None
 
 
 class ProjectCreatePayload(BaseModel):
@@ -397,6 +419,9 @@ def init_db():
             max_memory INTEGER DEFAULT {MAX_MEMORY},
             max_facts_per_user INTEGER DEFAULT {MAX_FACTS_PER_USER},
             auto_generate_title INTEGER DEFAULT 1,
+            temperature REAL DEFAULT 0.35,
+            top_p REAL DEFAULT 0.85,
+            inference_preset TEXT DEFAULT 'balanced',
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
@@ -408,6 +433,9 @@ def init_db():
             ("max_memory", f"INTEGER DEFAULT {MAX_MEMORY}"),
             ("max_facts_per_user", f"INTEGER DEFAULT {MAX_FACTS_PER_USER}"),
             ("auto_generate_title", "INTEGER DEFAULT 1"),
+            ("temperature", "REAL DEFAULT 0.35"),
+            ("top_p", "REAL DEFAULT 0.85"),
+            ("inference_preset", "TEXT DEFAULT 'balanced'"),
         ]
         for col_name, col_def in migrations:
             if col_name not in existing_cols:
@@ -550,7 +578,7 @@ async def fetch_user_settings_dict(user_id: str) -> Dict[str, Any]:
                     """
                     SELECT theme, font_size, tavily_api_key, smart_llm, small_llm,
                            memory_llm, max_tokens, max_memory, max_facts_per_user,
-                           auto_generate_title
+                           auto_generate_title, temperature, top_p, inference_preset
                     FROM user_settings WHERE user_id = ?
                     """,
                     (user_id,),
@@ -560,6 +588,10 @@ async def fetch_user_settings_dict(user_id: str) -> Dict[str, Any]:
                 if row:
                     resolved_key = (row["tavily_api_key"] or "").strip() or env_key
                     raw_auto_title = row["auto_generate_title"]
+                    raw_temp = row["temperature"]
+                    raw_top_p = row["top_p"]
+                    resolved_temp = 0.35 if raw_temp is None else round(max(0.0, min(2.0, float(raw_temp))), 2)
+                    resolved_top_p = 0.85 if raw_top_p is None else round(max(0.05, min(1.0, float(raw_top_p))), 2)
                     return {
                         "theme": row["theme"] or "dark",
                         "fontSize": row["font_size"] or 16,
@@ -571,6 +603,9 @@ async def fetch_user_settings_dict(user_id: str) -> Dict[str, Any]:
                         "maxMemory": max(1, int(row["max_memory"] or MAX_MEMORY)),
                         "maxFactsPerUser": max(1, int(row["max_facts_per_user"] or MAX_FACTS_PER_USER)),
                         "autoGenerateTitle": True if raw_auto_title is None else bool(int(raw_auto_title)),
+                        "temperature": resolved_temp,
+                        "topP": resolved_top_p,
+                        "inferencePreset": (row["inference_preset"] or "balanced").strip(),
                     }
         except Exception as e:
             logger.error(f"讀取 user_settings 失敗: {e}")
@@ -586,6 +621,9 @@ async def fetch_user_settings_dict(user_id: str) -> Dict[str, Any]:
             "maxMemory": MAX_MEMORY,
             "maxFactsPerUser": MAX_FACTS_PER_USER,
             "autoGenerateTitle": True,
+            "temperature": 0.35,
+            "topP": 0.85,
+            "inferencePreset": "balanced",
         }
 
     return await _to_thread(_fetch)
@@ -1207,12 +1245,16 @@ async def call_llm(
     images: Optional[List[str]] = None,
     enable_thinking: Optional[bool] = None,
     active_model: Optional[MLXChatModel] = None,
+    temperature: Optional[float] = None,
+    top_p: Optional[float] = None,
 ) -> Tuple[str, str]:
     try:
         model_ref = active_model or await _to_thread(_get_chat_model)
         raw_reply = await _to_thread(
             model_ref.invoke,
             messages,
+            temperature=temperature,
+            top_p=top_p,
             images=images,
             enable_thinking=enable_thinking,
         )
@@ -1336,6 +1378,8 @@ class _PreparedChatTurn:
     max_facts_per_user: int
     memory_scope_id: str = ""
     context_usage: Dict[str, Any] = field(default_factory=dict)
+    temperature: float = 0.35
+    top_p: float = 0.85
 
 
 async def _prepare_chat_turn(
@@ -1364,6 +1408,17 @@ async def _prepare_chat_turn(
     req_max_memory = user_settings["maxMemory"]
     req_max_facts = user_settings["maxFactsPerUser"]
     target_llm_id = user_settings["smallLLM"]
+
+    raw_temp = payload.temperature if payload.temperature is not None else user_settings.get("temperature", 0.35)
+    raw_top_p = payload.top_p if payload.top_p is not None else user_settings.get("topP", 0.85)
+    try:
+        req_temperature = round(max(0.0, min(2.0, float(raw_temp))), 2)
+    except (TypeError, ValueError):
+        req_temperature = 0.35
+    try:
+        req_top_p = round(max(0.05, min(1.0, float(raw_top_p))), 2)
+    except (TypeError, ValueError):
+        req_top_p = 0.85
 
     active_model = await _to_thread(_get_chat_model, target_llm_id, req_max_tokens)
 
@@ -1594,6 +1649,8 @@ async def _prepare_chat_turn(
         max_facts_per_user=req_max_facts,
         memory_scope_id=memory_scope_id,
         context_usage=context_usage,
+        temperature=req_temperature,
+        top_p=req_top_p,
     )
     return prepared, None, 200
 
@@ -1617,6 +1674,8 @@ async def chat(req: Request, payload: ChatPayload, background: BackgroundTasks):
         images=turn.images if turn.images else None,
         enable_thinking=turn.enable_thinking,
         active_model=turn.active_model,
+        temperature=turn.temperature,
+        top_p=turn.top_p,
     )
 
     if not payload.temporary:
@@ -1690,6 +1749,8 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
             try:
                 for token_str in active_model.stream_invoke(
                     turn.messages,
+                    temperature=turn.temperature,
+                    top_p=turn.top_p,
                     images=turn.images if turn.images else None,
                     stop_event=cancel_event,
                     enable_thinking=turn.enable_thinking,
@@ -1763,6 +1824,8 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
             "thinking_tokens": thinking_tokens,
             "response_tokens": response_tokens,
             "total_time": round(total_time, 2),
+            "temperature": turn.temperature,
+            "top_p": turn.top_p,
         }
 
         if not payload.temporary:
@@ -2149,6 +2212,9 @@ async def save_settings(request: Request, settings_data: SettingsUpdateRequest):
     req_max_tokens = max(512, int(settings.maxTokens or MAX_TOKENS))
     req_max_memory = max(1, int(settings.maxMemory or MAX_MEMORY))
     req_max_facts = max(1, int(settings.maxFactsPerUser or MAX_FACTS_PER_USER))
+    req_temperature = round(max(0.0, min(2.0, float(settings.temperature))), 2)
+    req_top_p = round(max(0.05, min(1.0, float(settings.topP))), 2)
+    req_preset = (settings.inferencePreset or "balanced").strip()[:32]
 
     def _save():
         with get_db_connection() as conn:
@@ -2168,8 +2234,9 @@ async def save_settings(request: Request, settings_data: SettingsUpdateRequest):
                 """
                 INSERT INTO user_settings 
                 (user_id, theme, font_size, tavily_api_key, smart_llm, small_llm,
-                 memory_llm, max_tokens, max_memory, max_facts_per_user, auto_generate_title, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                 memory_llm, max_tokens, max_memory, max_facts_per_user, auto_generate_title,
+                 temperature, top_p, inference_preset, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(user_id) DO UPDATE SET
                     theme=excluded.theme,
                     font_size=excluded.font_size,
@@ -2181,6 +2248,9 @@ async def save_settings(request: Request, settings_data: SettingsUpdateRequest):
                     max_memory=excluded.max_memory,
                     max_facts_per_user=excluded.max_facts_per_user,
                     auto_generate_title=excluded.auto_generate_title,
+                    temperature=excluded.temperature,
+                    top_p=excluded.top_p,
+                    inference_preset=excluded.inference_preset,
                     updated_at=CURRENT_TIMESTAMP
                 """,
                 (
@@ -2195,6 +2265,9 @@ async def save_settings(request: Request, settings_data: SettingsUpdateRequest):
                     req_max_memory,
                     req_max_facts,
                     1 if settings.autoGenerateTitle else 0,
+                    req_temperature,
+                    req_top_p,
+                    req_preset,
                 ),
             )
 

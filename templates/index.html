@@ -486,6 +486,73 @@
                   </button>
                 </div>
               </div>
+
+              <!-- 進階推論參數預設檔與微調（Temperature / Top-P） -->
+              <div class="inference-params-wrapper">
+                <button type="button" id="inferenceParamsBtn" class="icon-btn inference-params-btn" title="推論參數預設檔（Temperature / Top-P）" aria-expanded="false">
+                  <i class="fa-solid fa-sliders"></i>
+                  <span class="inference-custom-dot hidden" id="inferenceCustomDot"></span>
+                </button>
+
+                <div id="inferenceParamsPopover" class="inference-params-popover hidden" role="dialog" aria-label="推論參數設定">
+                  <div class="inference-popover-header">
+                    <div class="inference-popover-title">
+                      <i class="fa-solid fa-sliders"></i>
+                      <span>推論參數預設檔</span>
+                    </div>
+                    <button type="button" id="chatInferenceResetBtn" class="inference-reset-btn" title="還原預設（平衡日常）">
+                      重設
+                    </button>
+                  </div>
+
+                  <div class="inference-presets-grid" id="chatInferencePresets">
+                    <button type="button" class="inference-preset-card" data-preset="precise">
+                      <span class="preset-card-name">精準嚴謹</span>
+                      <span class="preset-card-desc">程式／RAG 核對</span>
+                      <span class="preset-card-vals">T 0.15 · P 0.70</span>
+                    </button>
+                    <button type="button" class="inference-preset-card active" data-preset="balanced">
+                      <span class="preset-card-name">平衡日常</span>
+                      <span class="preset-card-desc">預設自然對話</span>
+                      <span class="preset-card-vals">T 0.35 · P 0.85</span>
+                    </button>
+                    <button type="button" class="inference-preset-card" data-preset="creative">
+                      <span class="preset-card-name">創意發想</span>
+                      <span class="preset-card-desc">寫作／腦力激盪</span>
+                      <span class="preset-card-vals">T 0.80 · P 0.95</span>
+                    </button>
+                    <button type="button" class="inference-preset-card" data-preset="deterministic">
+                      <span class="preset-card-name">極致確定</span>
+                      <span class="preset-card-desc">高穩定重現輸出</span>
+                      <span class="preset-card-vals">T 0.00 · P 0.50</span>
+                    </button>
+                  </div>
+
+                  <div class="inference-sliders-box">
+                    <div class="inference-slider-row">
+                      <div class="inference-slider-label">
+                        <span>Temperature（隨機度）</span>
+                        <strong id="chatTempValue">0.35</strong>
+                      </div>
+                      <input type="range" id="chatTempSlider" min="0" max="1.5" step="0.05" value="0.35">
+                    </div>
+
+                    <div class="inference-slider-row">
+                      <div class="inference-slider-label">
+                        <span>Top-P（核採樣）</span>
+                        <strong id="chatTopPValue">0.85</strong>
+                      </div>
+                      <input type="range" id="chatTopPSlider" min="0.1" max="1.0" step="0.05" value="0.85">
+                    </div>
+                  </div>
+
+                  <div class="inference-popover-footer">
+                    <span class="inference-active-pill" id="chatPresetBadge">平衡日常</span>
+                    <span class="inference-footer-hint">即時生效並自動同步至設定</span>
+                  </div>
+                </div>
+              </div>
+
               <button id="webSearchToggleBtn" class="icon-btn" title="開啟聯網搜尋" type="button">
                 <i class="fa-solid fa-globe"></i>
               </button>
@@ -820,6 +887,44 @@
                 <div class="slider-container">
                   <input type="range" id="max-tokens-input" min="1024" max="16384" value="8192" step="1024">
                   <span class="slider-value" id="max-tokens-value">8192</span>
+                </div>
+              </div>
+
+              <!-- 進階推論參數預設檔 -->
+              <div class="setting-item inference-preset-setting">
+                <div class="setting-info">
+                  <label>推論參數預設檔 <span class="inference-active-pill" id="settingsPresetBadge">平衡日常</span></label>
+                  <span class="setting-description">快速切換寫程式／日常聊天／創意寫作的取樣風格，與聊天室工具列即時同步</span>
+                </div>
+                <div class="settings-preset-chips" id="settingsInferencePresets">
+                  <button type="button" class="settings-preset-chip" data-preset="precise">精準嚴謹</button>
+                  <button type="button" class="settings-preset-chip active" data-preset="balanced">平衡日常</button>
+                  <button type="button" class="settings-preset-chip" data-preset="creative">創意發想</button>
+                  <button type="button" class="settings-preset-chip" data-preset="deterministic">極致確定</button>
+                </div>
+              </div>
+
+              <!-- Temperature -->
+              <div class="setting-item">
+                <div class="setting-info">
+                  <label for="temperature-input">Temperature（隨機度）</label>
+                  <span class="setting-description">越低越嚴謹穩定（建議程式／知識檢索 0.0~0.25），越高越具創意變化</span>
+                </div>
+                <div class="slider-container">
+                  <input type="range" id="temperature-input" min="0" max="1.5" value="0.35" step="0.05">
+                  <span class="slider-value" id="temperature-value">0.35</span>
+                </div>
+              </div>
+
+              <!-- Top-P -->
+              <div class="setting-item">
+                <div class="setting-info">
+                  <label for="top-p-input">Top-P（核採樣機率門檻）</label>
+                  <span class="setting-description">限制候選詞彙累積機率分布，較低值可減少離題與幻覺</span>
+                </div>
+                <div class="slider-container">
+                  <input type="range" id="top-p-input" min="0.1" max="1.0" value="0.85" step="0.05">
+                  <span class="slider-value" id="top-p-value">0.85</span>
                 </div>
               </div>
             </div>

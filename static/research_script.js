@@ -137,6 +137,12 @@ function openInferenceStatsModal(stats) {
     { label: 'Response tokens', value: `${Number(stats.response_tokens ?? 0).toLocaleString()}` },
     { label: 'Total time', value: `${Number(stats.total_time ?? 0).toFixed(2)} s` }
   ];
+  if (typeof stats.temperature === 'number' && typeof stats.top_p === 'number') {
+    rows.push({
+      label: 'Sampling',
+      value: `T=${Number(stats.temperature).toFixed(2)} · Top-P=${Number(stats.top_p).toFixed(2)}`
+    });
+  }
 
   const rowsHtml = rows.map(r => `
     <div class="inference-stat-row">
@@ -3305,6 +3311,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
           temporary: isTemporary,
           project_id: roomProjectId
         };
+        if (window.__tsukuyomiInferenceParams) {
+          requestBody.temperature = window.__tsukuyomiInferenceParams.temperature;
+          requestBody.top_p = window.__tsukuyomiInferenceParams.topP;
+        }
         if (Array.isArray(historyOverride)) {
           requestBody.history_override = historyOverride;
         }
@@ -7097,6 +7107,95 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
   const SETTINGS_KEY = 'tsukuyomi_settings';
 
+  const INFERENCE_PRESETS = {
+    precise: { label: '精準嚴謹', temperature: 0.15, topP: 0.70 },
+    balanced: { label: '平衡日常', temperature: 0.35, topP: 0.85 },
+    creative: { label: '創意發想', temperature: 0.80, topP: 0.95 },
+    deterministic: { label: '極致確定', temperature: 0.00, topP: 0.50 }
+  };
+
+  function clampSampling(value, min, max, fallback) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return fallback;
+    return Math.round(Math.max(min, Math.min(max, num)) * 100) / 100;
+  }
+
+  function detectInferencePreset(temperature, topP) {
+    for (const [key, preset] of Object.entries(INFERENCE_PRESETS)) {
+      if (
+        Math.abs(preset.temperature - temperature) < 0.005 &&
+        Math.abs(preset.topP - topP) < 0.005
+      ) {
+        return key;
+      }
+    }
+    return 'custom';
+  }
+
+  function getPresetDisplayLabel(presetKey) {
+    return INFERENCE_PRESETS[presetKey]?.label || '自訂';
+  }
+
+  function syncInferenceParamsUI(temperature, topP) {
+    const temp = clampSampling(temperature, 0.0, 1.5, 0.35);
+    const tp = clampSampling(topP, 0.1, 1.0, 0.85);
+    const presetKey = detectInferencePreset(temp, tp);
+    const presetLabel = getPresetDisplayLabel(presetKey);
+    const tempStr = temp.toFixed(2);
+    const topPStr = tp.toFixed(2);
+
+    window.__tsukuyomiInferenceParams = {
+      temperature: temp,
+      topP: tp,
+      preset: presetKey
+    };
+
+    // 同步聊天工具列彈出面板
+    const chatTempSlider = document.getElementById('chatTempSlider');
+    const chatTempValue = document.getElementById('chatTempValue');
+    const chatTopPSlider = document.getElementById('chatTopPSlider');
+    const chatTopPValue = document.getElementById('chatTopPValue');
+    const chatPresetBadge = document.getElementById('chatPresetBadge');
+    const paramsBtn = document.getElementById('inferenceParamsBtn');
+    const customDot = document.getElementById('inferenceCustomDot');
+
+    if (chatTempSlider) chatTempSlider.value = tempStr;
+    if (chatTempValue) chatTempValue.textContent = tempStr;
+    if (chatTopPSlider) chatTopPSlider.value = topPStr;
+    if (chatTopPValue) chatTopPValue.textContent = topPStr;
+    if (chatPresetBadge) chatPresetBadge.textContent = presetLabel;
+
+    document.querySelectorAll('#chatInferencePresets .inference-preset-card').forEach((card) => {
+      card.classList.toggle('active', card.dataset.preset === presetKey);
+    });
+
+    const isNonDefault = presetKey !== 'balanced';
+    paramsBtn?.classList.toggle('is-custom-active', isNonDefault);
+    customDot?.classList.toggle('hidden', !isNonDefault);
+    if (paramsBtn) {
+      paramsBtn.title = `推論參數：${presetLabel} (T=${tempStr} · Top-P=${topPStr})`;
+    }
+
+    // 同步設定頁滑桿與預設檔膠囊
+    const settingsTempSlider = document.getElementById('temperature-input');
+    const settingsTempValue = document.getElementById('temperature-value');
+    const settingsTopPSlider = document.getElementById('top-p-input');
+    const settingsTopPValue = document.getElementById('top-p-value');
+    const settingsPresetBadge = document.getElementById('settingsPresetBadge');
+
+    if (settingsTempSlider) settingsTempSlider.value = tempStr;
+    if (settingsTempValue) settingsTempValue.textContent = tempStr;
+    if (settingsTopPSlider) settingsTopPSlider.value = topPStr;
+    if (settingsTopPValue) settingsTopPValue.textContent = topPStr;
+    if (settingsPresetBadge) settingsPresetBadge.textContent = presetLabel;
+
+    document.querySelectorAll('#settingsInferencePresets .settings-preset-chip').forEach((chip) => {
+      chip.classList.toggle('active', chip.dataset.preset === presetKey);
+    });
+
+    return { temperature: temp, topP: tp, preset: presetKey, label: presetLabel };
+  }
+
   const defaultSettings = {
     theme: 'dark',
     fontSize: 16,
@@ -7107,7 +7206,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
     maxTokens: DEFAULT_MAX_TOKENS,
     maxMemory: DEFAULT_MAX_MEMORY,
     maxFactsPerUser: DEFAULT_MAX_FACTS,
-    autoGenerateTitle: true
+    autoGenerateTitle: true,
+    temperature: 0.35,
+    topP: 0.85,
+    inferencePreset: 'balanced'
   };
 
   async function loadSettings(syncVision = true) {
@@ -7120,6 +7222,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
       if (response.ok) {
         const serverSettings = await response.json();
         if (serverSettings && typeof serverSettings === 'object') {
+          const temp = clampSampling(serverSettings.temperature, 0.0, 1.5, 0.35);
+          const tp = clampSampling(serverSettings.topP, 0.1, 1.0, 0.85);
           const validSettings = {
             theme: serverSettings.theme || 'dark',
             fontSize: Number(serverSettings.fontSize) || 16,
@@ -7133,9 +7237,13 @@ function updateChatModelBadge(modelName, syncVision = true) {
             autoGenerateTitle:
               typeof serverSettings.autoGenerateTitle === 'boolean'
                 ? serverSettings.autoGenerateTitle
-                : true
+                : true,
+            temperature: temp,
+            topP: tp,
+            inferencePreset: detectInferencePreset(temp, tp)
           };
           window.__tsukuyomiAutoTitleEnabled = validSettings.autoGenerateTitle;
+          syncInferenceParamsUI(validSettings.temperature, validSettings.topP);
           localStorage.setItem(SETTINGS_KEY, JSON.stringify(validSettings));
           if (syncVision) {
             updateVisionCapability(
@@ -7158,7 +7266,11 @@ function updateChatModelBadge(modelName, syncVision = true) {
       const saved = localStorage.getItem(SETTINGS_KEY);
       if (saved) {
         const parsed = { ...defaultSettings, ...JSON.parse(saved) };
+        parsed.temperature = clampSampling(parsed.temperature, 0.0, 1.5, 0.35);
+        parsed.topP = clampSampling(parsed.topP, 0.1, 1.0, 0.85);
+        parsed.inferencePreset = detectInferencePreset(parsed.temperature, parsed.topP);
         window.__tsukuyomiAutoTitleEnabled = parsed.autoGenerateTitle !== false;
+        syncInferenceParamsUI(parsed.temperature, parsed.topP);
         if (syncVision) {
           updateVisionCapability(parsed.smallLLM);
           updateThinkingCapability(parsed.smallLLM);
@@ -7169,6 +7281,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       console.warn('localStorage 解析失敗:', e);
     }
     window.__tsukuyomiAutoTitleEnabled = defaultSettings.autoGenerateTitle;
+    syncInferenceParamsUI(defaultSettings.temperature, defaultSettings.topP);
     if (syncVision) {
       updateVisionCapability(defaultSettings.smallLLM);
       updateThinkingCapability(defaultSettings.smallLLM);
@@ -7178,7 +7291,11 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
   async function saveSettings(settings) {
     if (!settings || typeof settings !== 'object') return false;
+    settings.temperature = clampSampling(settings.temperature, 0.0, 1.5, 0.35);
+    settings.topP = clampSampling(settings.topP, 0.1, 1.0, 0.85);
+    settings.inferencePreset = detectInferencePreset(settings.temperature, settings.topP);
     window.__tsukuyomiAutoTitleEnabled = settings.autoGenerateTitle !== false;
+    syncInferenceParamsUI(settings.temperature, settings.topP);
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch (e) {
@@ -7224,6 +7341,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
     applyTheme(settings.theme);
     applyFontSize(settings.fontSize);
     updateChatModelBadge(settings.smallLLM || DEFAULT_CHAT_MODEL, false);
+    syncInferenceParamsUI(settings.temperature, settings.topP);
 
     const themeSelect = document.getElementById('theme-select');
     if (themeSelect) {
@@ -7268,6 +7386,110 @@ function updateChatModelBadge(modelName, syncVision = true) {
           'success',
           2400
         );
+      });
+    }
+
+    // 進階推論參數預設檔與滑桿（聊天工具列 + 設定頁雙向即時同步）
+    const applySamplingAndSave = (nextTemp, nextTopP, toastLabel = null) => {
+      const synced = syncInferenceParamsUI(nextTemp, nextTopP);
+      settings.temperature = synced.temperature;
+      settings.topP = synced.topP;
+      settings.inferencePreset = synced.preset;
+      saveSettings(settings);
+      if (toastLabel) {
+        showToast(toastLabel, 'info', 2000);
+      }
+    };
+
+    const bindPresetTrigger = (selector) => {
+      document.querySelectorAll(selector).forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const presetKey = btn.dataset.preset;
+          const preset = INFERENCE_PRESETS[presetKey];
+          if (!preset) return;
+          applySamplingAndSave(
+            preset.temperature,
+            preset.topP,
+            `推論參數已切換為「${preset.label}」(T=${preset.temperature.toFixed(2)}, P=${preset.topP.toFixed(2)})`
+          );
+        });
+      });
+    };
+
+    bindPresetTrigger('#chatInferencePresets .inference-preset-card');
+    bindPresetTrigger('#settingsInferencePresets .settings-preset-chip');
+
+    const chatTempSlider = document.getElementById('chatTempSlider');
+    const chatTopPSlider = document.getElementById('chatTopPSlider');
+    const settingsTempSlider = document.getElementById('temperature-input');
+    const settingsTopPSlider = document.getElementById('top-p-input');
+
+    const bindTempSlider = (slider) => {
+      if (!slider) return;
+      slider.addEventListener('input', (e) => {
+        syncInferenceParamsUI(e.target.value, settings.topP);
+      });
+      slider.addEventListener('change', (e) => {
+        applySamplingAndSave(e.target.value, settings.topP);
+      });
+    };
+
+    const bindTopPSlider = (slider) => {
+      if (!slider) return;
+      slider.addEventListener('input', (e) => {
+        syncInferenceParamsUI(settings.temperature, e.target.value);
+      });
+      slider.addEventListener('change', (e) => {
+        applySamplingAndSave(settings.temperature, e.target.value);
+      });
+    };
+
+    bindTempSlider(chatTempSlider);
+    bindTempSlider(settingsTempSlider);
+    bindTopPSlider(chatTopPSlider);
+    bindTopPSlider(settingsTopPSlider);
+
+    document.getElementById('chatInferenceResetBtn')?.addEventListener('click', () => {
+      const def = INFERENCE_PRESETS.balanced;
+      applySamplingAndSave(def.temperature, def.topP, '已重設為預設參數「平衡日常」');
+    });
+
+    // 聊天區推論參數彈出面板開關
+    const inferenceParamsBtn = document.getElementById('inferenceParamsBtn');
+    const inferenceParamsPopover = document.getElementById('inferenceParamsPopover');
+    if (inferenceParamsBtn && inferenceParamsPopover) {
+      const closeInferencePopover = () => {
+        inferenceParamsPopover.classList.add('hidden');
+        inferenceParamsBtn.setAttribute('aria-expanded', 'false');
+      };
+
+      inferenceParamsBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = inferenceParamsPopover.classList.contains('hidden');
+        // 關閉同列其他浮動選單避免重疊
+        document.getElementById('thinkingLevelPopover')?.classList.add('hidden');
+        document.getElementById('contextInspectorPopover')?.classList.add('hidden');
+        document.getElementById('modelDropdownMenu')?.classList.add('hidden');
+        document.getElementById('attachQuickMenu')?.classList.add('hidden');
+
+        inferenceParamsPopover.classList.toggle('hidden', !willOpen);
+        inferenceParamsBtn.setAttribute('aria-expanded', String(willOpen));
+      });
+
+      inferenceParamsPopover.addEventListener('click', (e) => e.stopPropagation());
+
+      document.addEventListener('click', (e) => {
+        if (!inferenceParamsPopover.classList.contains('hidden')) {
+          if (!inferenceParamsPopover.contains(e.target) && !inferenceParamsBtn.contains(e.target)) {
+            closeInferencePopover();
+          }
+        }
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !inferenceParamsPopover.classList.contains('hidden')) {
+          closeInferencePopover();
+        }
       });
     }
 
@@ -7363,6 +7585,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
         if (maxTokensSlider) settings.maxTokens = parseInt(maxTokensSlider.value, 10) || DEFAULT_MAX_TOKENS;
         if (maxMemorySlider) settings.maxMemory = parseInt(maxMemorySlider.value, 10) || DEFAULT_MAX_MEMORY;
         if (maxFactsSlider) settings.maxFactsPerUser = parseInt(maxFactsSlider.value, 10) || DEFAULT_MAX_FACTS;
+        if (autoTitleToggle) settings.autoGenerateTitle = Boolean(autoTitleToggle.checked);
+        if (settingsTempSlider) settings.temperature = clampSampling(settingsTempSlider.value, 0.0, 1.5, 0.35);
+        if (settingsTopPSlider) settings.topP = clampSampling(settingsTopPSlider.value, 0.1, 1.0, 0.85);
+        settings.inferencePreset = detectInferencePreset(settings.temperature, settings.topP);
 
         updateChatModelBadge(settings.smallLLM);
         const ok = await saveSettings(settings);

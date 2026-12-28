@@ -7280,3 +7280,288 @@ body.light-mode .citation-code-txt {
   align-items: center;
   gap: 6px;
 }
+
+/* ==================== 進階推論參數預設檔（Temperature / Top-P） ==================== */
+.inference-params-wrapper {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.inference-params-btn {
+  position: relative;
+}
+
+.inference-params-btn.is-custom-active {
+  color: var(--accent-purple);
+  background: rgba(158, 134, 255, 0.14);
+}
+
+.inference-custom-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-purple);
+  box-shadow: 0 0 6px rgba(158, 134, 255, 0.75);
+}
+
+.inference-custom-dot.hidden {
+  display: none;
+}
+
+.inference-params-popover {
+  position: absolute;
+  bottom: calc(100% + 16px);
+  right: 0;
+  left: auto;
+  width: 320px;
+  max-width: calc(100vw - 28px);
+  padding: 13px 14px;
+  border-radius: 16px;
+  background: #18181b;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.58);
+  z-index: 1220;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.inference-params-popover.hidden {
+  display: none;
+}
+
+.inference-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inference-popover-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #f4f4f5;
+}
+
+.inference-popover-title i {
+  color: #a78bfa;
+}
+
+.inference-reset-btn {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.inference-reset-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-purple);
+  background: rgba(158, 134, 255, 0.14);
+}
+
+.inference-presets-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.inference-preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.inference-preset-card:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(167, 139, 250, 0.35);
+}
+
+.inference-preset-card.active {
+  background: rgba(158, 134, 255, 0.16);
+  border-color: rgba(167, 139, 250, 0.65);
+}
+
+.preset-card-name {
+  font-size: 0.83rem;
+  font-weight: 600;
+  color: #f4f4f5;
+}
+
+.preset-card-desc {
+  font-size: 0.72rem;
+  color: var(--text-tertiary);
+}
+
+.preset-card-vals {
+  margin-top: 2px;
+  font-size: 0.7rem;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #c4b5fd;
+}
+
+.inference-sliders-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 11px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.inference-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.inference-slider-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.inference-slider-label strong {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  color: #e4e4e7;
+}
+
+.inference-slider-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent-purple);
+  cursor: pointer;
+}
+
+.inference-popover-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.inference-active-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: rgba(158, 134, 255, 0.16);
+  color: #c4b5fd;
+  border: 1px solid rgba(158, 134, 255, 0.35);
+  vertical-align: middle;
+  margin-left: 6px;
+}
+
+.inference-popover-footer .inference-active-pill {
+  margin-left: 0;
+}
+
+.inference-footer-hint {
+  font-size: 0.72rem;
+  color: var(--text-tertiary);
+}
+
+/* 設定頁預設檔選擇膠囊 */
+.inference-preset-setting {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.settings-preset-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.settings-preset-chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.settings-preset-chip:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-purple);
+}
+
+.settings-preset-chip.active {
+  background: rgba(158, 134, 255, 0.18);
+  border-color: var(--accent-purple);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* 亮色主題適配 */
+body.light-theme .inference-params-popover {
+  background: #ffffff;
+  border-color: rgba(0, 0, 0, 0.1);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.14);
+}
+
+body.light-theme .inference-popover-title,
+body.light-theme .preset-card-name,
+body.light-theme .inference-slider-label strong {
+  color: #18181b;
+}
+
+body.light-theme .inference-preset-card {
+  background: #f4f4f5;
+  border-color: rgba(0, 0, 0, 0.08);
+}
+
+body.light-theme .inference-preset-card:hover {
+  background: #e4e4e7;
+}
+
+body.light-theme .inference-preset-card.active {
+  background: rgba(124, 92, 255, 0.12);
+  border-color: rgba(124, 92, 255, 0.55);
+}
+
+body.light-theme .preset-card-vals,
+body.light-theme .inference-active-pill {
+  color: #6d28d9;
+}
+
+body.light-theme .inference-sliders-box {
+  background: #f8f9fc;
+  border-color: rgba(0, 0, 0, 0.08);
+}
+
+body.light-theme .inference-reset-btn {
+  background: #f4f4f5;
+  border-color: rgba(0, 0, 0, 0.1);
+}
