@@ -1248,8 +1248,10 @@ body.light-theme summary.chat-thinking-summary.is-thinking span {
   background: transparent;
   border: none;
   box-shadow: none;
+  width: auto;
   max-width: fit-content;
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: 10px;
   min-height: 28px;
