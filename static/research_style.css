@@ -716,7 +716,7 @@ html {
 }
 
 .chat-title {
-  max-width: 150px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6727,44 +6727,212 @@ body.light-mode .text-quote-btn:hover {
   overflow-y: auto;
 }
 
-/* ==================== 聊天紀錄匯出、自動標題與備份 ==================== */
-.auto-title-btn,
-.export-room-btn {
-  background: none;
+/* ==================== 聊天室精簡操作列（釘選 + ⋯ 選單）與設定開關 ==================== */
+.chat-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.chat-pin-indicator,
+.chat-more-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
   border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
-  padding: 0 5px;
-  color: var(--text-tertiary);
-  font-size: 0.88em;
+  padding: 0;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.chat-pin-indicator {
+  font-size: 0.82rem;
+  opacity: 0.85;
+}
+
+.chat-pin-indicator i {
+  transform: rotate(42deg);
+}
+
+.chat-pin-indicator:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--accent-pink);
+  opacity: 1;
+}
+
+body.light-theme .chat-pin-indicator:hover,
+body.light-theme .chat-more-btn:hover {
+  background: rgba(15, 23, 42, 0.07);
+}
+
+.chat-more-btn {
+  font-size: 0.96rem;
   opacity: 0;
-  transition: opacity 0.15s ease, color 0.15s ease, transform 0.15s ease;
-}
-
-.chat-item:hover .auto-title-btn,
-.chat-item.active .auto-title-btn,
-.chat-item.is-titling .auto-title-btn,
-.auto-title-btn:focus-visible,
-.chat-item:hover .export-room-btn,
-.chat-item.active .export-room-btn,
-.export-room-btn:focus-visible {
-  opacity: 1;
-}
-
-.auto-title-btn:hover,
-.export-room-btn:hover {
-  color: var(--accent-purple);
-  transform: scale(1.08);
-}
-
-.auto-title-btn.is-loading {
-  color: var(--accent-purple);
   pointer-events: none;
+}
+
+.chat-item:hover .chat-more-btn,
+.chat-item.active .chat-more-btn,
+.chat-item.menu-open .chat-more-btn,
+.chat-more-btn:focus-visible {
   opacity: 1;
+  pointer-events: auto;
+}
+
+.chat-more-btn:hover,
+.chat-item.menu-open .chat-more-btn {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.chat-item.menu-open {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.chat-titling-spinner {
+  font-size: 0.8rem;
+  color: var(--accent-purple);
+  margin-right: 2px;
 }
 
 .chat-item.is-titling .chat-title {
   opacity: 0.72;
   font-style: italic;
+}
+
+/* 側邊欄「⋯」浮動操作選單 */
+.chat-room-action-menu {
+  position: fixed;
+  z-index: 2600;
+  min-width: 184px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(16px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chat-room-action-menu.hidden {
+  display: none;
+}
+
+.chat-room-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 0.86rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.chat-room-menu-item i {
+  width: 16px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+}
+
+.chat-room-menu-item:hover {
+  background: var(--bg-tertiary);
+}
+
+.chat-room-menu-item:hover i {
+  color: var(--accent-purple);
+}
+
+.chat-room-menu-item.danger {
+  color: var(--danger);
+}
+
+.chat-room-menu-item.danger i {
+  color: var(--danger);
+}
+
+.chat-room-menu-item.danger:hover {
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.chat-room-menu-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.chat-room-menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-color);
+}
+
+/* 設定頁通用開關（Toggle Switch） */
+.settings-switch {
+  position: relative;
+  display: inline-block;
+  width: 44px;
+  height: 24px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.settings-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.settings-switch-slider {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-strong);
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.settings-switch-slider::before {
+  content: "";
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  left: 2px;
+  top: 2px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+
+.settings-switch input:checked + .settings-switch-slider {
+  background: var(--accent-purple);
+  border-color: var(--accent-purple);
+}
+
+.settings-switch input:checked + .settings-switch-slider::before {
+  transform: translateX(20px);
+  background: #ffffff;
+}
+
+.settings-switch input:focus-visible + .settings-switch-slider {
+  outline: 2px solid var(--accent-purple);
+  outline-offset: 2px;
 }
 
 .backup-summary-card {

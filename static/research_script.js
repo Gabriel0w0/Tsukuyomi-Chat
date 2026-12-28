@@ -1230,6 +1230,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.quoteClearBtn = document.getElementById('chatQuoteClearBtn');
       this.textQuotePopover = document.getElementById('textQuotePopover');
       this.textQuoteActionBtn = document.getElementById('textQuoteActionBtn');
+      this.roomActionMenu = document.getElementById('chatRoomActionMenu');
+      this.activeMenuRoom = null;
+      this.activeMenuRowEl = null;
       this.pendingQuote = '';
       this._activeSelectedText = '';
       this._quoteSelectionTimer = null;
@@ -1239,6 +1242,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.pendingHighlightMsgIndex = null;
 
       this.initEventListeners();
+      this._initRoomActionMenu();
       this.renderSidebar();
       this.selectFirstRoom();
     }
@@ -2132,12 +2136,18 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
       [...pinned, ...unpinned].forEach(item => {
         const isTitling = this.autoTitlingRooms.has(item.title);
+        const isMenuOpen = this.activeMenuRoom === item.title;
         const li = document.createElement('li');
         li.className = 'chat-item'
           + (item.pinned ? ' pinned' : '')
           + (item.title === this.currentRoom ? ' active' : '')
           + (item.matchedSnippet ? ' has-snippet' : '')
-          + (isTitling ? ' is-titling' : '');
+          + (isTitling ? ' is-titling' : '')
+          + (isMenuOpen ? ' menu-open' : '');
+
+        if (isMenuOpen) {
+          this.activeMenuRowEl = li;
+        }
 
         const rowTop = document.createElement('div');
         rowTop.className = 'chat-item-row';
@@ -2148,32 +2158,48 @@ function updateChatModelBadge(modelName, syncVision = true) {
         const title = document.createElement('span');
         title.className = 'chat-title';
         title.textContent = isTitling ? `${item.title}（命名中…）` : item.title;
+        title.title = item.title;
 
-        const autoTitleBtn = document.createElement('button');
-        autoTitleBtn.type = 'button';
-        autoTitleBtn.className = 'auto-title-btn' + (isTitling ? ' is-loading' : '');
-        autoTitleBtn.title = isTitling ? 'AI 正在生成標題...' : 'AI 自動生成標題';
-        autoTitleBtn.innerHTML = isTitling
-          ? '<i class="fa-solid fa-spinner fa-spin"></i>'
-          : '<i class="fa-solid fa-wand-magic-sparkles"></i>';
+        const actionsWrap = document.createElement('div');
+        actionsWrap.className = 'chat-item-actions';
 
-        const exportBtn = document.createElement('button');
-        exportBtn.type = 'button';
-        exportBtn.className = 'export-room-btn';
-        exportBtn.title = '匯出此聊天室 (.md)';
-        exportBtn.innerHTML = '<i class="fa-solid fa-download"></i>';
+        if (isTitling) {
+          const spinner = document.createElement('i');
+          spinner.className = 'fa-solid fa-spinner fa-spin chat-titling-spinner';
+          spinner.title = 'AI 正在生成標題...';
+          actionsWrap.appendChild(spinner);
+        }
 
-        const pinBtn = document.createElement('button');
-        pinBtn.type = 'button';
-        pinBtn.className = 'pin-btn';
-        pinBtn.title = '釘選/取消';
-        pinBtn.innerHTML = '<i class="fa fa-thumbtack"></i>';
+        if (item.pinned) {
+          const pinIndicator = document.createElement('button');
+          pinIndicator.type = 'button';
+          pinIndicator.className = 'chat-pin-indicator';
+          pinIndicator.title = '已釘選（點擊取消釘選）';
+          pinIndicator.innerHTML = '<i class="fa-solid fa-thumbtack"></i>';
+          pinIndicator.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.closeRoomActionMenu();
+            this.togglePin(item.title);
+          });
+          actionsWrap.appendChild(pinIndicator);
+        }
 
-        const deleteBtn = document.createElement('button');
-        deleteBtn.type = 'button';
-        deleteBtn.className = 'delete-btn';
-        deleteBtn.title = '刪除';
-        deleteBtn.innerHTML = '<i class="fa fa-trash"></i>';
+        const moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'chat-more-btn';
+        moreBtn.title = '更多操作';
+        moreBtn.setAttribute('aria-haspopup', 'menu');
+        moreBtn.setAttribute('aria-expanded', String(isMenuOpen));
+        moreBtn.innerHTML = '<i class="fa-solid fa-ellipsis"></i>';
+        moreBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (this.activeMenuRoom === item.title) {
+            this.closeRoomActionMenu();
+          } else {
+            this.openRoomActionMenu(item.title, moreBtn, li);
+          }
+        });
+        actionsWrap.appendChild(moreBtn);
 
         rowTop.append(icon, title);
         if (item.matchCount > 0) {
@@ -2183,7 +2209,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
           countBadge.title = `此聊天室有 ${item.matchCount} 則相符訊息`;
           rowTop.appendChild(countBadge);
         }
-        rowTop.append(autoTitleBtn, exportBtn, pinBtn, deleteBtn);
+        rowTop.appendChild(actionsWrap);
         li.appendChild(rowTop);
 
         if (item.matchedSnippet) {
@@ -2194,28 +2220,9 @@ function updateChatModelBadge(modelName, syncVision = true) {
         }
 
         li.addEventListener('click', (e) => {
-          if (e.target.closest('.auto-title-btn, .export-room-btn, .pin-btn, .delete-btn')) return;
+          if (e.target.closest('.chat-item-actions, .chat-pin-indicator, .chat-more-btn')) return;
+          this.closeRoomActionMenu();
           this.selectRoom(item.title, item.matchedMsgIndex);
-        });
-
-        autoTitleBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          this.autoGenerateRoomTitle(item.title, { force: true });
-        });
-
-        exportBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          this.exportRoomAsMarkdown(item.title);
-        });
-
-        pinBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          this.togglePin(item.title);
-        });
-
-        deleteBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          this.deleteRoom(item.title);
         });
 
         let longPressTimer;
@@ -2227,6 +2234,108 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
         this.chatHistory.appendChild(li);
       });
+    }
+
+    _initRoomActionMenu() {
+      const menu = this.roomActionMenu;
+      if (!menu) return;
+
+      menu.addEventListener('click', (e) => {
+        const btn = e.target.closest('.chat-room-menu-item');
+        if (!btn || btn.disabled) return;
+        e.stopPropagation();
+        const action = btn.dataset.action;
+        const targetRoom = this.activeMenuRoom;
+        this.closeRoomActionMenu();
+        if (!targetRoom || !this.data[targetRoom]) return;
+
+        if (action === 'pin') {
+          this.togglePin(targetRoom);
+        } else if (action === 'rename') {
+          this.renameRoom(targetRoom);
+        } else if (action === 'auto-title') {
+          this.autoGenerateRoomTitle(targetRoom, { force: true });
+        } else if (action === 'export') {
+          this.exportRoomAsMarkdown(targetRoom);
+        } else if (action === 'delete') {
+          this.deleteRoom(targetRoom);
+        }
+      });
+
+      document.addEventListener('click', (e) => {
+        if (!this.activeMenuRoom) return;
+        if (menu.contains(e.target) || e.target.closest('.chat-more-btn')) return;
+        this.closeRoomActionMenu();
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && this.activeMenuRoom) {
+          this.closeRoomActionMenu();
+        }
+      });
+
+      this.chatHistory?.addEventListener('scroll', () => {
+        if (this.activeMenuRoom) this.closeRoomActionMenu();
+      }, { passive: true });
+
+      window.addEventListener('resize', () => {
+        if (this.activeMenuRoom) this.closeRoomActionMenu();
+      });
+    }
+
+    openRoomActionMenu(roomTitle, anchorBtn, rowEl) {
+      const menu = this.roomActionMenu;
+      if (!menu || !roomTitle || !this.data[roomTitle]) return;
+
+      this.closeRoomActionMenu();
+      this.activeMenuRoom = roomTitle;
+      this.activeMenuRowEl = rowEl || null;
+      this.activeMenuRowEl?.classList.add('menu-open');
+      anchorBtn?.setAttribute('aria-expanded', 'true');
+
+      const roomObj = this.data[roomTitle];
+      const pinLabel = menu.querySelector('.chat-room-menu-pin-label');
+      if (pinLabel) {
+        pinLabel.textContent = roomObj.pinned ? '取消釘選' : '釘選對話';
+      }
+
+      const autoTitleItem = menu.querySelector('[data-action="auto-title"]');
+      if (autoTitleItem) {
+        const isTitling = this.autoTitlingRooms.has(roomTitle);
+        autoTitleItem.disabled = isTitling;
+        autoTitleItem.innerHTML = isTitling
+          ? '<i class="fa-solid fa-spinner fa-spin"></i><span>AI 正在命名中…</span>'
+          : '<i class="fa-solid fa-wand-magic-sparkles"></i><span>AI 自動生成標題</span>';
+      }
+
+      menu.classList.remove('hidden');
+
+      const rect = anchorBtn.getBoundingClientRect();
+      const menuW = menu.offsetWidth || 188;
+      const menuH = menu.offsetHeight || 200;
+      const margin = 10;
+
+      let left = rect.right - menuW;
+      if (left < margin) left = Math.min(rect.left, window.innerWidth - menuW - margin);
+      if (left + menuW > window.innerWidth - margin) left = window.innerWidth - menuW - margin;
+
+      let top = rect.bottom + 6;
+      if (top + menuH > window.innerHeight - margin) {
+        top = Math.max(margin, rect.top - menuH - 6);
+      }
+
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+    }
+
+    closeRoomActionMenu() {
+      if (this.activeMenuRowEl) {
+        this.activeMenuRowEl.classList.remove('menu-open');
+        this.activeMenuRowEl.querySelector('.chat-more-btn')?.setAttribute('aria-expanded', 'false');
+        this.activeMenuRowEl = null;
+      }
+      this.activeMenuRoom = null;
+      this.roomActionMenu?.classList.add('hidden');
     }
 
     _syncTempChatUi() {
@@ -3358,7 +3467,21 @@ function updateChatModelBadge(modelName, syncVision = true) {
       return cleanTitle;
     }
 
+    _isAutoTitleEnabled() {
+      if (typeof window.__tsukuyomiAutoTitleEnabled === 'boolean') {
+        return window.__tsukuyomiAutoTitleEnabled;
+      }
+      try {
+        const saved = JSON.parse(localStorage.getItem('tsukuyomi_settings') || '{}');
+        if (typeof saved.autoGenerateTitle === 'boolean') {
+          return saved.autoGenerateTitle;
+        }
+      } catch {}
+      return true;
+    }
+
     maybeAutoGenerateRoomTitle(roomTitle) {
+      if (!this._isAutoTitleEnabled()) return;
       if (!roomTitle || !this.data[roomTitle]) return;
       const roomObj = this.data[roomTitle];
       const msgs = Array.isArray(roomObj.messages) ? roomObj.messages : [];
@@ -3439,11 +3562,16 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
 
     async createNewRoom() {
+      const autoEnabled = this._isAutoTitleEnabled();
       const title = await showCustomPrompt({
         title: '新增聊天室',
-        message: '可輸入自訂名稱，或留空按「確定」讓 AI 依首輪對話自動命名',
+        message: autoEnabled
+          ? '可輸入自訂名稱，或留空按「確定」讓 AI 依首輪對話自動命名'
+          : '請幫聊天室取個名字（留空將以「新對話」建立）',
         defaultValue: '',
-        placeholder: '留空將自動命名（例如：上課筆記、讀書計畫...）'
+        placeholder: autoEnabled
+          ? '留空將自動命名（例如：上課筆記、讀書計畫...）'
+          : '例如：上課筆記、今晚讀書計畫...'
       });
       if (title === null) return;
 
@@ -3461,7 +3589,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.data[cleanTitle] = {
         messages: [],
         pinned: false,
-        autoTitlePending: useAutoTitle
+        autoTitlePending: autoEnabled && useAutoTitle
       };
       this.saveData();
       this.renderSidebar();
@@ -6978,7 +7106,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
     memoryLLM: DEFAULT_MEMORY_MODEL,
     maxTokens: DEFAULT_MAX_TOKENS,
     maxMemory: DEFAULT_MAX_MEMORY,
-    maxFactsPerUser: DEFAULT_MAX_FACTS
+    maxFactsPerUser: DEFAULT_MAX_FACTS,
+    autoGenerateTitle: true
   };
 
   async function loadSettings(syncVision = true) {
@@ -7000,8 +7129,13 @@ function updateChatModelBadge(modelName, syncVision = true) {
             memoryLLM: serverSettings.memoryLLM || DEFAULT_MEMORY_MODEL,
             maxTokens: Number(serverSettings.maxTokens) || DEFAULT_MAX_TOKENS,
             maxMemory: Number(serverSettings.maxMemory) || DEFAULT_MAX_MEMORY,
-            maxFactsPerUser: Number(serverSettings.maxFactsPerUser) || DEFAULT_MAX_FACTS
+            maxFactsPerUser: Number(serverSettings.maxFactsPerUser) || DEFAULT_MAX_FACTS,
+            autoGenerateTitle:
+              typeof serverSettings.autoGenerateTitle === 'boolean'
+                ? serverSettings.autoGenerateTitle
+                : true
           };
+          window.__tsukuyomiAutoTitleEnabled = validSettings.autoGenerateTitle;
           localStorage.setItem(SETTINGS_KEY, JSON.stringify(validSettings));
           if (syncVision) {
             updateVisionCapability(
@@ -7024,6 +7158,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       const saved = localStorage.getItem(SETTINGS_KEY);
       if (saved) {
         const parsed = { ...defaultSettings, ...JSON.parse(saved) };
+        window.__tsukuyomiAutoTitleEnabled = parsed.autoGenerateTitle !== false;
         if (syncVision) {
           updateVisionCapability(parsed.smallLLM);
           updateThinkingCapability(parsed.smallLLM);
@@ -7033,6 +7168,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
     } catch (e) {
       console.warn('localStorage 解析失敗:', e);
     }
+    window.__tsukuyomiAutoTitleEnabled = defaultSettings.autoGenerateTitle;
     if (syncVision) {
       updateVisionCapability(defaultSettings.smallLLM);
       updateThinkingCapability(defaultSettings.smallLLM);
@@ -7042,6 +7178,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
   async function saveSettings(settings) {
     if (!settings || typeof settings !== 'object') return false;
+    window.__tsukuyomiAutoTitleEnabled = settings.autoGenerateTitle !== false;
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch (e) {
@@ -7114,6 +7251,23 @@ function updateChatModelBadge(modelName, syncVision = true) {
       fontSizeSlider.addEventListener('change', (e) => {
         settings.fontSize = parseInt(e.target.value, 10);
         saveSettings(settings);
+      });
+    }
+
+    const autoTitleToggle = document.getElementById('auto-title-toggle');
+    if (autoTitleToggle) {
+      autoTitleToggle.checked = settings.autoGenerateTitle !== false;
+      autoTitleToggle.addEventListener('change', (e) => {
+        settings.autoGenerateTitle = Boolean(e.target.checked);
+        window.__tsukuyomiAutoTitleEnabled = settings.autoGenerateTitle;
+        saveSettings(settings);
+        showToast(
+          settings.autoGenerateTitle
+            ? '已開啟自動生成聊天室標題'
+            : '已關閉自動生成聊天室標題（仍可從 ⋯ 選單手動命名）',
+          'success',
+          2400
+        );
       });
     }
 

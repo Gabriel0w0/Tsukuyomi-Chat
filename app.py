@@ -163,6 +163,7 @@ class UserSettings(BaseModel):
     maxTokens: int = MAX_TOKENS
     maxMemory: int = MAX_MEMORY
     maxFactsPerUser: int = MAX_FACTS_PER_USER
+    autoGenerateTitle: bool = True
 
     @field_validator("fontSize", "maxTokens", "maxMemory", "maxFactsPerUser", mode="before")
     @classmethod
@@ -395,6 +396,7 @@ def init_db():
             max_tokens INTEGER DEFAULT {MAX_TOKENS},
             max_memory INTEGER DEFAULT {MAX_MEMORY},
             max_facts_per_user INTEGER DEFAULT {MAX_FACTS_PER_USER},
+            auto_generate_title INTEGER DEFAULT 1,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
@@ -405,6 +407,7 @@ def init_db():
             ("max_tokens", f"INTEGER DEFAULT {MAX_TOKENS}"),
             ("max_memory", f"INTEGER DEFAULT {MAX_MEMORY}"),
             ("max_facts_per_user", f"INTEGER DEFAULT {MAX_FACTS_PER_USER}"),
+            ("auto_generate_title", "INTEGER DEFAULT 1"),
         ]
         for col_name, col_def in migrations:
             if col_name not in existing_cols:
@@ -546,7 +549,8 @@ async def fetch_user_settings_dict(user_id: str) -> Dict[str, Any]:
                 c.execute(
                     """
                     SELECT theme, font_size, tavily_api_key, smart_llm, small_llm,
-                           memory_llm, max_tokens, max_memory, max_facts_per_user
+                           memory_llm, max_tokens, max_memory, max_facts_per_user,
+                           auto_generate_title
                     FROM user_settings WHERE user_id = ?
                     """,
                     (user_id,),
@@ -555,6 +559,7 @@ async def fetch_user_settings_dict(user_id: str) -> Dict[str, Any]:
 
                 if row:
                     resolved_key = (row["tavily_api_key"] or "").strip() or env_key
+                    raw_auto_title = row["auto_generate_title"]
                     return {
                         "theme": row["theme"] or "dark",
                         "fontSize": row["font_size"] or 16,
@@ -565,6 +570,7 @@ async def fetch_user_settings_dict(user_id: str) -> Dict[str, Any]:
                         "maxTokens": max(512, int(row["max_tokens"] or MAX_TOKENS)),
                         "maxMemory": max(1, int(row["max_memory"] or MAX_MEMORY)),
                         "maxFactsPerUser": max(1, int(row["max_facts_per_user"] or MAX_FACTS_PER_USER)),
+                        "autoGenerateTitle": True if raw_auto_title is None else bool(int(raw_auto_title)),
                     }
         except Exception as e:
             logger.error(f"讀取 user_settings 失敗: {e}")
@@ -579,6 +585,7 @@ async def fetch_user_settings_dict(user_id: str) -> Dict[str, Any]:
             "maxTokens": MAX_TOKENS,
             "maxMemory": MAX_MEMORY,
             "maxFactsPerUser": MAX_FACTS_PER_USER,
+            "autoGenerateTitle": True,
         }
 
     return await _to_thread(_fetch)
@@ -2161,8 +2168,8 @@ async def save_settings(request: Request, settings_data: SettingsUpdateRequest):
                 """
                 INSERT INTO user_settings 
                 (user_id, theme, font_size, tavily_api_key, smart_llm, small_llm,
-                 memory_llm, max_tokens, max_memory, max_facts_per_user, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                 memory_llm, max_tokens, max_memory, max_facts_per_user, auto_generate_title, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(user_id) DO UPDATE SET
                     theme=excluded.theme,
                     font_size=excluded.font_size,
@@ -2173,6 +2180,7 @@ async def save_settings(request: Request, settings_data: SettingsUpdateRequest):
                     max_tokens=excluded.max_tokens,
                     max_memory=excluded.max_memory,
                     max_facts_per_user=excluded.max_facts_per_user,
+                    auto_generate_title=excluded.auto_generate_title,
                     updated_at=CURRENT_TIMESTAMP
                 """,
                 (
@@ -2186,6 +2194,7 @@ async def save_settings(request: Request, settings_data: SettingsUpdateRequest):
                     req_max_tokens,
                     req_max_memory,
                     req_max_facts,
+                    1 if settings.autoGenerateTitle else 0,
                 ),
             )
 

@@ -740,6 +740,17 @@
                     <span class="slider-value" id="font-size-value">16px</span>
                   </div>
                 </div>
+
+                <div class="setting-item">
+                  <div class="setting-info">
+                    <label for="auto-title-toggle">自動生成聊天室標題</label>
+                    <span class="setting-description">新對話首輪回覆後自動由輕量模型命名（關閉後仍可從 ⋯ 選單手動生成）</span>
+                  </div>
+                  <label class="settings-switch" for="auto-title-toggle" title="開關自動生成聊天室標題">
+                    <input type="checkbox" id="auto-title-toggle" checked>
+                    <span class="settings-switch-slider"></span>
+                  </label>
+                </div>
               </div>
 
               <!-- 研究與模型設定 -->
@@ -1302,6 +1313,31 @@
     <button type="button" id="textQuoteActionBtn" class="text-quote-btn" title="引用這段文字到輸入框">
       <i class="fa-solid fa-quote-left"></i>
       <span>引用</span>
+    </button>
+  </div>
+
+  <!-- 側邊欄聊天室「⋯」更多操作浮動選單 -->
+  <div id="chatRoomActionMenu" class="chat-room-action-menu hidden" role="menu" aria-label="聊天室操作選單">
+    <button type="button" class="chat-room-menu-item" data-action="pin" role="menuitem">
+      <i class="fa-solid fa-thumbtack"></i>
+      <span class="chat-room-menu-pin-label">釘選對話</span>
+    </button>
+    <button type="button" class="chat-room-menu-item" data-action="rename" role="menuitem">
+      <i class="fa-solid fa-pen"></i>
+      <span>重新命名</span>
+    </button>
+    <button type="button" class="chat-room-menu-item" data-action="auto-title" role="menuitem">
+      <i class="fa-solid fa-wand-magic-sparkles"></i>
+      <span>AI 自動生成標題</span>
+    </button>
+    <button type="button" class="chat-room-menu-item" data-action="export" role="menuitem">
+      <i class="fa-solid fa-download"></i>
+      <span>匯出對話 (.md)</span>
+    </button>
+    <div class="chat-room-menu-divider" role="separator"></div>
+    <button type="button" class="chat-room-menu-item danger" data-action="delete" role="menuitem">
+      <i class="fa-solid fa-trash"></i>
+      <span>刪除對話</span>
     </button>
   </div>
 
