@@ -3133,7 +3133,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       detailsEl.open = true;
 
       const summaryEl = document.createElement('summary');
-      summaryEl.className = 'chat-thinking-summary';
+      summaryEl.className = 'chat-thinking-summary is-thinking';
       summaryEl.innerHTML = '<i class="fa-solid fa-circle-nodes"></i> <span>月讀醬正在深度思考中...</span>';
 
       const thinkingContentEl = document.createElement('div');
@@ -3150,6 +3150,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       let lastMdRenderTime = 0;
       let finalSources = [];
       let sourcesEl = null;
+      let thinkingFinished = false;
 
       const handleStreamLine = (line) => {
         if (!line.trim()) return;
@@ -3184,8 +3185,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
             thinkingContentEl.scrollTop = thinkingContentEl.scrollHeight;
           }
 
-          if (!state.isThinking && state.thinking && detailsEl.open) {
+          if (!state.isThinking && state.thinking && !thinkingFinished) {
+            thinkingFinished = true;
             detailsEl.open = false;
+            summaryEl.classList.remove('is-thinking');
             summaryEl.innerHTML = '<i class="fa-solid fa-circle-nodes"></i> <span>月讀醬的深度思考過程</span>';
           }
 
@@ -3231,6 +3234,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
             if (cleanThinking) {
               detailsEl.style.display = '';
               detailsEl.open = false;
+              summaryEl.classList.remove('is-thinking');
               summaryEl.innerHTML = '<i class="fa-solid fa-circle-nodes"></i> <span>月讀醬的深度思考過程</span>';
               thinkingContentEl.textContent = cleanThinking;
             } else {

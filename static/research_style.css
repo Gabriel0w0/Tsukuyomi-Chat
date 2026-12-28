@@ -1018,6 +1018,8 @@ details.chat-thinking-box {
 }
 
 summary.chat-thinking-summary {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -1031,7 +1033,7 @@ summary.chat-thinking-summary {
   cursor: pointer;
   user-select: none;
   list-style: none;
-  transition: border-color 0.15s ease, color 0.15s ease;
+  transition: border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
 }
 
 summary.chat-thinking-summary::-webkit-details-marker {
@@ -1060,6 +1062,111 @@ details.chat-thinking-box[open] summary.chat-thinking-summary::after {
 summary.chat-thinking-summary:hover {
   border-color: var(--border-strong);
   color: var(--text-primary);
+}
+
+/* 深度思考中：標籤由左至右漸亮再漸暗的流光動畫 */
+summary.chat-thinking-summary.is-thinking {
+  border-color: rgba(167, 139, 250, 0.36);
+}
+
+summary.chat-thinking-summary.is-thinking::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(167, 139, 250, 0.14) 45%,
+    rgba(255, 255, 255, 0.1) 50%,
+    rgba(167, 139, 250, 0.14) 55%,
+    transparent 100%
+  );
+  transform: translateX(-100%);
+  animation: thinkingPillSweep 2.1s ease-in-out infinite;
+  pointer-events: none;
+}
+
+summary.chat-thinking-summary.is-thinking i {
+  animation: thinkingIconPulse 2.1s ease-in-out infinite;
+}
+
+summary.chat-thinking-summary.is-thinking span {
+  background: linear-gradient(
+    90deg,
+    rgba(161, 161, 170, 0.42) 0%,
+    rgba(161, 161, 170, 0.48) 32%,
+    #ffffff 50%,
+    rgba(161, 161, 170, 0.48) 68%,
+    rgba(161, 161, 170, 0.42) 100%
+  );
+  background-size: 240% 100%;
+  background-position: 110% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: thinkingTextSweep 2.1s linear infinite;
+}
+
+body.light-theme summary.chat-thinking-summary.is-thinking::before {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(124, 92, 255, 0.14) 50%,
+    transparent 100%
+  );
+}
+
+body.light-theme summary.chat-thinking-summary.is-thinking span {
+  background: linear-gradient(
+    90deg,
+    rgba(82, 82, 91, 0.38) 0%,
+    rgba(82, 82, 91, 0.45) 32%,
+    #5b21b6 50%,
+    rgba(82, 82, 91, 0.45) 68%,
+    rgba(82, 82, 91, 0.38) 100%
+  );
+  background-size: 240% 100%;
+  background-position: 110% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+@keyframes thinkingTextSweep {
+  0% {
+    background-position: 110% 0;
+  }
+  100% {
+    background-position: -10% 0;
+  }
+}
+
+@keyframes thinkingPillSweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(110%);
+  }
+}
+
+@keyframes thinkingIconPulse {
+  0%, 100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  summary.chat-thinking-summary.is-thinking::before,
+  summary.chat-thinking-summary.is-thinking i,
+  summary.chat-thinking-summary.is-thinking span {
+    animation: none;
+  }
 }
 
 .chat-thinking-content {
