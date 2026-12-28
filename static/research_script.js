@@ -1148,29 +1148,47 @@ function updateChatModelBadge(modelName, syncVision = true) {
     };
   }
 
-  // 建立參考來源 DOM 區塊（共用輔助函數）
+  // 建立參考來源 DOM 區塊（共用輔助函數；RAG 來源點擊可展開引用原文抽屜）
   function createSourcesElement(sources) {
     if (!Array.isArray(sources) || sources.length === 0) return null;
     const sourcesDiv = document.createElement('div');
     sourcesDiv.className = 'chat-search-sources';
     sourcesDiv.innerHTML = '<span><i class="fa-solid fa-bookmark"></i> 參考來源：</span>';
 
-    sources.forEach(src => {
+    sources.forEach((src, idx) => {
+      if (!src) return;
       if (src.url && isSafeHttpUrl(src.url)) {
-        const a = document.createElement('a');
-        a.href = src.url;
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        a.className = 'chat-source-link';
-        a.textContent = src.title || src.url;
-        a.title = src.title || src.url;
-        sourcesDiv.appendChild(a);
+        if (src.snippet) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'chat-source-chip';
+          btn.title = `${src.title || src.url}（點擊預覽摘要）`;
+          btn.innerHTML = `<i class="fa-solid fa-globe"></i><span>${escapeHtml(src.title || src.url)}</span>`;
+          btn.addEventListener('click', () => {
+            window.app?.citationDrawer?.open(sources, idx);
+          });
+          sourcesDiv.appendChild(btn);
+        } else {
+          const a = document.createElement('a');
+          a.href = src.url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.className = 'chat-source-link';
+          a.textContent = src.title || src.url;
+          a.title = src.title || src.url;
+          sourcesDiv.appendChild(a);
+        }
       } else if (src.title || src.url) {
-        const span = document.createElement('span');
-        span.className = 'chat-source-link';
-        span.textContent = src.title || src.url;
-        span.title = src.title || src.url;
-        sourcesDiv.appendChild(span);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chat-source-chip';
+        const iconClass = src.doc_type === 'code' ? 'fa-file-code' : 'fa-file-lines';
+        btn.title = `${src.title || src.url}（點擊檢視模型讀到的原文段落）`;
+        btn.innerHTML = `<i class="fa-regular ${iconClass}"></i><span>${escapeHtml(src.title || src.url)}</span>`;
+        btn.addEventListener('click', () => {
+          window.app?.citationDrawer?.open(sources, idx);
+        });
+        sourcesDiv.appendChild(btn);
       }
     });
     return sourcesDiv;
@@ -6282,6 +6300,324 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
   }
 
+  // ========== RAG 引用原文預覽抽屜管理器（Citation Preview Drawer） ==========
+  class CitationDrawerManager {
+    constructor(chatManager) {
+      this.chatManager = chatManager;
+      this.sources = [];
+      this.activeIndex = 0;
+      this.isOpen = false;
+
+      this.backdrop = document.getElementById('citationDrawerBackdrop');
+      this.drawer = document.getElementById('citationPreviewDrawer');
+      this.countBadge = document.getElementById('citationCountBadge');
+      this.closeBtn = document.getElementById('citationDrawerCloseBtn');
+      this.tabsList = document.getElementById('citationTabsList');
+      this.titleEl = document.getElementById('citationDetailTitle');
+      this.locationEl = document.getElementById('citationDetailLocation');
+      this.metaEl = document.getElementById('citationDetailMeta');
+      this.bodyEl = document.getElementById('citationExcerptBody');
+      this.copyBtn = document.getElementById('citationCopyBtn');
+      this.openUrlBtn = document.getElementById('citationOpenUrlBtn');
+      this.quoteBtn = document.getElementById('citationQuoteToChatBtn');
+
+      this.initEvents();
+    }
+
+    initEvents() {
+      this.closeBtn?.addEventListener('click', () => this.close());
+      this.backdrop?.addEventListener('click', () => this.close());
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && this.isOpen) {
+          this.close();
+        }
+      });
+
+      this.copyBtn?.addEventListener('click', async () => {
+        const text = this._getActivePlainText();
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast('已複製引用原文片段', 'success', 2000);
+        } catch (err) {
+          console.error('[CitationDrawer] 複製失敗:', err);
+          showToast('複製失敗，請手動選取文字', 'error');
+        }
+      });
+
+      this.quoteBtn?.addEventListener('click', () => {
+        const src = this._getActiveSource();
+        const rawText = this._getActivePlainText();
+        if (!src || !rawText) return;
+
+        const label = src.title || src.filename || src.url || '參考來源';
+        const trimmed = rawText.length > 1100 ? `${rawText.slice(0, 1100)}...` : rawText;
+        const quoteText = `[來源：${label}]\n${trimmed}`;
+
+        this.chatManager?.setPendingQuote?.(quoteText);
+        this.close();
+        this.chatManager?.chatInput?.focus();
+        showToast('已帶入引用原文至輸入框', 'success', 2000);
+      });
+    }
+
+    open(sources, initialIndex = 0) {
+      if (!this.drawer || !Array.isArray(sources) || sources.length === 0) return;
+      this.sources = sources.filter(Boolean);
+      if (this.sources.length === 0) return;
+
+      this.activeIndex = Math.max(0, Math.min(Number(initialIndex) || 0, this.sources.length - 1));
+      this.isOpen = true;
+      this.backdrop?.classList.remove('hidden');
+      this.drawer.classList.remove('hidden');
+      this.render();
+    }
+
+    close() {
+      if (!this.isOpen) return;
+      this.isOpen = false;
+      this.backdrop?.classList.add('hidden');
+      this.drawer?.classList.add('hidden');
+    }
+
+    _getActiveSource() {
+      return this.sources[this.activeIndex] || null;
+    }
+
+    _getChunksForSource(src) {
+      if (!src) return [];
+      if (Array.isArray(src.chunks) && src.chunks.length > 0) {
+        return src.chunks.map(c => String(c || '').trim()).filter(Boolean);
+      }
+      const snippet = String(src.snippet || '').trim();
+      return snippet ? [snippet] : [];
+    }
+
+    _getActivePlainText() {
+      const chunks = this._getChunksForSource(this._getActiveSource());
+      return chunks.join('\n\n---\n\n');
+    }
+
+    _extractQueryTerms(query) {
+      const q = String(query || '').trim();
+      if (!q) return [];
+
+      const terms = new Set();
+
+      // 英文／程式碼識別字（長度 >= 3）
+      const enStop = new Set(['the', 'and', 'for', 'with', 'that', 'this', 'from', 'what', 'how', 'why', 'are', 'was', 'were', 'can', 'you', 'please']);
+      const enMatches = q.match(/[A-Za-z0-9_.-]{3,}/g) || [];
+      enMatches.forEach((word) => {
+        if (!enStop.has(word.toLowerCase())) {
+          terms.add(word);
+        }
+      });
+
+      // 中日文切詞：以常見助詞與停用詞切開後保留 2~8 字詞組
+      const cjkSegments = q
+        .replace(/[^\u4e00-\u9fff\u3040-\u30ff]+/g, ' ')
+        .split(/\s+/)
+        .filter(Boolean);
+      const stopSplitRe = /(?:請問|幫我|可以|一下|這個|那個|什麼|怎麼|如何|為什麼|哪些|關於|裡面|是否|以及|或是|或者|但是|因為|所以|的|了|嗎|呢|吧|啊|喔|是|在|有|和|與|跟|這|那|把|被|給|對|從|到|中|上|下)/g;
+
+      cjkSegments.forEach((seg) => {
+        seg.split(stopSplitRe).forEach((part) => {
+          const clean = part.trim();
+          if (clean.length >= 2 && clean.length <= 8) {
+            terms.add(clean);
+          } else if (clean.length > 8) {
+            terms.add(clean.slice(0, 4));
+            terms.add(clean.slice(-4));
+          }
+        });
+      });
+
+      return Array.from(terms)
+        .sort((a, b) => b.length - a.length)
+        .slice(0, 12);
+    }
+
+    _highlightHtml(rawText, query) {
+      const escaped = escapeHtml(String(rawText || ''));
+      const terms = this._extractQueryTerms(query);
+      if (terms.length === 0) return escaped;
+
+      const pattern = terms
+        .map((t) => escapeHtml(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        .filter(Boolean)
+        .join('|');
+      if (!pattern) return escaped;
+
+      try {
+        const re = new RegExp(`(${pattern})`, 'gi');
+        return escaped.replace(re, '<mark class="citation-hl">$1</mark>');
+      } catch {
+        return escaped;
+      }
+    }
+
+    _renderChunkCard(chunkText, chunkIndex, totalChunks, docType, query) {
+      const card = document.createElement('div');
+      card.className = 'citation-chunk-card';
+
+      if (totalChunks > 1) {
+        const badge = document.createElement('div');
+        badge.className = 'citation-chunk-badge';
+        badge.textContent = `命中片段 #${chunkIndex + 1}`;
+        card.appendChild(badge);
+      }
+
+      const lines = String(chunkText || '').split(/\r?\n/);
+      const linePattern = /^\s*(\d+)\s*\|\s?(.*)$/;
+      const nonEmptyLines = lines.filter(l => l.trim().length > 0);
+      const matchedCount = nonEmptyLines.filter(l => linePattern.test(l)).length;
+      const isLineNumberedCode =
+        nonEmptyLines.length > 0 &&
+        (matchedCount / nonEmptyLines.length >= 0.5 || (docType === 'code' && matchedCount > 0));
+
+      if (isLineNumberedCode) {
+        const codeWrap = document.createElement('div');
+        codeWrap.className = 'citation-code-content';
+
+        lines.forEach((line) => {
+          const row = document.createElement('div');
+          row.className = 'citation-code-row';
+
+          const m = line.match(linePattern);
+          const lnSpan = document.createElement('span');
+          lnSpan.className = 'citation-code-ln';
+          const txtSpan = document.createElement('span');
+          txtSpan.className = 'citation-code-txt';
+
+          if (m) {
+            lnSpan.textContent = m[1];
+            txtSpan.innerHTML = this._highlightHtml(m[2], query);
+          } else {
+            lnSpan.textContent = '';
+            txtSpan.innerHTML = this._highlightHtml(line, query);
+          }
+
+          row.appendChild(lnSpan);
+          row.appendChild(txtSpan);
+          codeWrap.appendChild(row);
+        });
+
+        card.appendChild(codeWrap);
+      } else {
+        const prose = document.createElement('div');
+        prose.className = 'citation-prose-content';
+        prose.innerHTML = this._highlightHtml(chunkText, query);
+        card.appendChild(prose);
+      }
+
+      return card;
+    }
+
+    render() {
+      const src = this._getActiveSource();
+      if (!src) return;
+
+      if (this.countBadge) {
+        this.countBadge.textContent = `${this.sources.length} 筆`;
+      }
+
+      // 渲染上方來源切換分頁
+      if (this.tabsList) {
+        this.tabsList.innerHTML = '';
+        this.sources.forEach((item, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `citation-tab-btn${idx === this.activeIndex ? ' active' : ''}`;
+          btn.setAttribute('role', 'tab');
+          btn.setAttribute('aria-selected', String(idx === this.activeIndex));
+
+          const isWeb = Boolean(item.url && isSafeHttpUrl(item.url));
+          const icon = isWeb
+            ? '<i class="fa-solid fa-globe"></i>'
+            : (item.doc_type === 'code'
+              ? '<i class="fa-regular fa-file-code"></i>'
+              : '<i class="fa-regular fa-file-lines"></i>');
+          const label = item.title || item.filename || item.url || `來源 ${idx + 1}`;
+          btn.innerHTML = `${icon}<span>${escapeHtml(label)}</span>`;
+          btn.title = label;
+          btn.addEventListener('click', () => {
+            this.activeIndex = idx;
+            this.render();
+          });
+          this.tabsList.appendChild(btn);
+
+          if (idx === this.activeIndex) {
+            btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          }
+        });
+      }
+
+      const isWeb = Boolean(src.url && isSafeHttpUrl(src.url));
+      const displayTitle = src.filename || src.title || src.url || '未知來源';
+      const displayLoc = src.location || (isWeb ? '網頁來源' : '');
+
+      if (this.titleEl) {
+        this.titleEl.textContent = displayTitle;
+      }
+      if (this.locationEl) {
+        this.locationEl.textContent = displayLoc;
+        this.locationEl.classList.toggle('hidden', !displayLoc);
+      }
+
+      const chunks = this._getChunksForSource(src);
+      const metaParts = [];
+      metaParts.push(isWeb ? '聯網搜尋結果' : '本地知識庫檢索');
+      if (typeof src.score === 'number' && src.score > 0) {
+        metaParts.push(`相關度 RRF ${src.score.toFixed(4)}`);
+      }
+      if (chunks.length > 1) {
+        metaParts.push(`共 ${chunks.length} 個命中片段`);
+      }
+      if (src.query) {
+        const shortQ = String(src.query).trim();
+        metaParts.push(`檢索關鍵字：「${shortQ.length > 36 ? shortQ.slice(0, 36) + '…' : shortQ}」`);
+      }
+      if (this.metaEl) {
+        this.metaEl.textContent = metaParts.join(' · ');
+      }
+
+      // 渲染原文片段
+      if (this.bodyEl) {
+        this.bodyEl.innerHTML = '';
+        if (chunks.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'citation-empty-note';
+          empty.textContent = isWeb
+            ? '此網頁來源未附帶文字摘要，可點擊下方「開啟網頁」查看完整內容。'
+            : '此為舊版紀錄，未保存檢索原文片段；重新提問即可檢視完整引用原文。';
+          this.bodyEl.appendChild(empty);
+        } else {
+          chunks.forEach((chunk, idx) => {
+            this.bodyEl.appendChild(
+              this._renderChunkCard(chunk, idx, chunks.length, src.doc_type, src.query)
+            );
+          });
+        }
+      }
+
+      // 頁尾按鈕狀態
+      const hasContent = chunks.length > 0;
+      if (this.copyBtn) this.copyBtn.disabled = !hasContent;
+      if (this.quoteBtn) this.quoteBtn.disabled = !hasContent;
+
+      if (this.openUrlBtn) {
+        if (isWeb) {
+          this.openUrlBtn.href = src.url;
+          this.openUrlBtn.classList.remove('hidden');
+        } else {
+          this.openUrlBtn.removeAttribute('href');
+          this.openUrlBtn.classList.add('hidden');
+        }
+      }
+    }
+  }
+
   // ========== 應用初始化 ==========
   document.addEventListener('DOMContentLoaded', function () {
     const live2dController = new Live2DController();
@@ -6289,6 +6625,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
     const projectManager = new ProjectManager(chatManager);
     const contextInspector = new ContextInspectorManager(chatManager);
     const artifactManager = new ArtifactManager(chatManager);
+    const citationDrawer = new CitationDrawerManager(chatManager);
     const fileManager = new FileManager();
     const memoryManager = new MemoryManager();
     const uiController = new UIController();
@@ -6331,6 +6668,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       projects: projectManager,
       contextInspector: contextInspector,
       artifacts: artifactManager,
+      citationDrawer: citationDrawer,
       file: fileManager,
       memory: memoryManager,
       ui: uiController,

@@ -814,7 +814,7 @@ async def rewrite_search_query_with_1b(
 def _format_search_results(
     items: List[Dict[str, str]],
     direct_answer: str = "",
-) -> Tuple[str, List[Dict[str, str]]]:
+) -> Tuple[str, List[Dict[str, Any]]]:
     context_parts = []
     sources = []
 
@@ -828,7 +828,12 @@ def _format_search_results(
         if content:
             context_parts.append(f"[{idx}] 標題：{title}\n內容：{content}")
         if url:
-            sources.append({"title": title, "url": url})
+            sources.append({
+                "title": title,
+                "url": url,
+                "kind": "web",
+                "snippet": content[:1200],
+            })
 
     return "\n\n".join(context_parts), sources
 
@@ -3248,11 +3253,11 @@ async def inspect_context_window(req: Request, payload: ContextInspectPayload):
             rag_mgr = await _to_thread(LocalFileRAGManager.get_instance)
             if project_scope:
                 retrieved_ctx, _ = await _to_thread(
-                    rag_mgr.retrieve, project_scope, draft_msg, top_k=6, active_files=None
+                    rag_mgr.retrieve_hybrid, project_scope, draft_msg, top_k=5, active_files=None
                 )
             elif payload.active_files:
                 retrieved_ctx, _ = await _to_thread(
-                    rag_mgr.retrieve, user_id, draft_msg, top_k=6, active_files=payload.active_files
+                    rag_mgr.retrieve_hybrid, user_id, draft_msg, top_k=5, active_files=payload.active_files
                 )
         except Exception as e:
             logger.debug(f"[ContextInspect] RAG 預覽檢索略過: {e}")

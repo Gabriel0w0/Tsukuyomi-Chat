@@ -1252,6 +1252,51 @@
     </div>
   </div>
 
+  <!-- RAG 引用原文預覽抽屜（Citation Preview Drawer） -->
+  <div id="citationDrawerBackdrop" class="citation-drawer-backdrop hidden"></div>
+  <aside id="citationPreviewDrawer" class="citation-preview-drawer hidden" role="dialog" aria-label="RAG 引用原文預覽">
+    <div class="citation-drawer-header">
+      <div class="citation-drawer-title-group">
+        <i class="fa-solid fa-book-open"></i>
+        <h3>引用原文預覽</h3>
+        <span id="citationCountBadge" class="citation-count-badge">0 筆</span>
+      </div>
+      <button type="button" id="citationDrawerCloseBtn" class="artifact-icon-btn" title="關閉（Esc）">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+
+    <!-- 同則回覆的所有來源快速切換列 -->
+    <div id="citationTabsList" class="citation-tabs-list" role="tablist"></div>
+
+    <!-- 當前選中來源的詳細資訊與原文 -->
+    <div class="citation-detail-body">
+      <div class="citation-detail-meta-card">
+        <div class="citation-detail-top">
+          <span id="citationDetailTitle" class="citation-detail-title">來源檔案</span>
+          <span id="citationDetailLocation" class="citation-loc-pill"></span>
+        </div>
+        <div id="citationDetailMeta" class="citation-detail-submeta"></div>
+      </div>
+
+      <div id="citationExcerptBody" class="citation-excerpt-body"></div>
+    </div>
+
+    <div class="citation-drawer-footer">
+      <div class="citation-footer-left">
+        <button type="button" id="citationCopyBtn" class="secondary-btn citation-action-btn">
+          <i class="fa-regular fa-copy"></i> 複製原文
+        </button>
+        <a id="citationOpenUrlBtn" class="secondary-btn citation-action-btn hidden" target="_blank" rel="noopener noreferrer">
+          <i class="fa-solid fa-arrow-up-right-from-square"></i> 開啟網頁
+        </a>
+      </div>
+      <button type="button" id="citationQuoteToChatBtn" class="primary-btn citation-action-btn">
+        <i class="fa-solid fa-quote-left"></i> 引用到對話
+      </button>
+    </div>
+  </aside>
+
   <!-- 選取文字懸浮「引用」工具列 -->
   <div id="textQuotePopover" class="text-quote-popover hidden" role="tooltip" aria-label="引用選取文字">
     <button type="button" id="textQuoteActionBtn" class="text-quote-btn" title="引用這段文字到輸入框">

@@ -384,7 +384,7 @@ class LocalFileRAGManager:
         query: str,
         top_k: int = 5,
         active_files: Optional[List[str]] = None,
-    ) -> Tuple[str, List[Dict[str, str]]]:
+    ) -> Tuple[str, List[Dict[str, Any]]]:
         """
         執行原生 Hybrid Search (BM25 權重 0.45 + BGE 稠密向量權重 0.55)
         同時精準命中 C++ 函數名/LaTeX 變數 (BM25) 與語意概念 (Vector)
@@ -485,18 +485,44 @@ class LocalFileRAGManager:
             ranked_cids = sorted(rrf_scores.keys(), key=lambda cid: rrf_scores[cid], reverse=True)[:top_k]
 
             context_blocks: List[str] = []
-            sources: List[Dict[str, str]] = []
-            seen_locs = set()
+            sources: List[Dict[str, Any]] = []
+            source_by_key: Dict[str, Dict[str, Any]] = {}
+            header_strip_re = re.compile(r"^【[^】]+】\s*\n?")
 
             for cid in ranked_cids:
                 text, meta = id_to_item[cid]
                 src = meta.get("source", "未知檔案")
                 loc = meta.get("location", "")
+                doc_type = meta.get("type", "text")
+                score = round(float(rrf_scores.get(cid, 0.0)), 4)
                 context_blocks.append(text)
+
+                clean_excerpt = header_strip_re.sub("", text, count=1).strip()
+                excerpt_trimmed = clean_excerpt[:2500]
                 badge_key = f"{src} ({loc})" if loc else src
-                if badge_key not in seen_locs:
-                    seen_locs.add(badge_key)
-                    sources.append({"title": badge_key, "url": ""})
+
+                if badge_key not in source_by_key:
+                    entry: Dict[str, Any] = {
+                        "title": badge_key,
+                        "url": "",
+                        "kind": "rag",
+                        "filename": src,
+                        "location": loc,
+                        "doc_type": doc_type,
+                        "score": score,
+                        "snippet": excerpt_trimmed,
+                        "chunks": [excerpt_trimmed] if excerpt_trimmed else [],
+                        "query": query[:200],
+                    }
+                    source_by_key[badge_key] = entry
+                    sources.append(entry)
+                else:
+                    existing = source_by_key[badge_key]
+                    if excerpt_trimmed and excerpt_trimmed not in existing["chunks"]:
+                        existing["chunks"].append(excerpt_trimmed)
+                        existing["snippet"] = "\n\n---\n\n".join(existing["chunks"])[:4500]
+                    if score > float(existing.get("score", 0.0)):
+                        existing["score"] = score
 
             return "\n\n" + ("\n" + "=" * 40 + "\n").join(context_blocks), sources
 
