@@ -33,14 +33,30 @@ MEMORY_VECTOR_DIR = os.path.join(os.getcwd(), "user_memory_vectors")
 
 VALID_MEMORY_TYPES = {"core", "episodic", "preference"}
 
-PERSONAL_FACT_HINTS = (
-    "我", "叫我", "名字", "喜歡", "討厭", "愛吃", "愛喝", "專題", "研究",
-    "大學", "系", "年級", "住在", "生日", "習慣", "正在", "準備", "工作",
-    "興趣", "記住", "目標", "考試", "運動", "不吃", "不加"
+# 精準的第一人稱「自我揭露」線索（移除裸字「我」，避免「幫我查」「告訴我」等指令誤觸）
+_SELF_DISCLOSURE_RE = re.compile(
+    r"(?:我是|我叫|叫我|我的名字|我今年|我住在|我住|我來自|我讀|我在讀|我就讀|我在做|"
+    r"我的工作|我的職業|我的專業|我的科系|我的專題|我的專案|我的目標|我的計畫|我的興趣|我的習慣|我的生日|"
+    r"我平常|我每天|我通常|我喜歡|我超喜歡|我很喜歡|我愛吃|我愛喝|我超愛|我最愛|我偏愛|"
+    r"我討厭|我不喜歡|我不吃|我不喝|我不加|我對.{1,10}過敏|"
+    r"我養了|我有養|我最近在|我正在做|我正在準備|我準備考|我打算|我想學|我常用|"
+    r"請記住|幫我記住|記住我|別忘了我)"
+)
+
+# 明顯的工具查詢／請求／發問句（若不含自我揭露，絕不送去記憶萃取）
+_NON_PERSONAL_QUERY_RE = re.compile(
+    r"(?:[？?]$|^(?:請問|幫我|麻煩|請直接|告訴我|跟我說|給我看|教我|查一下|搜尋|翻譯|總結|解釋|分析|寫一個|寫一段))",
+    re.IGNORECASE,
+)
+
+# 僅當助理上一句真的是在詢問使用者個人背景／喜好時，才附帶上一句作為上下文
+_BOT_PERSONAL_QUESTION_RE = re.compile(
+    r"(?:你|主人)(?:平常|最|比較|最近|現在)*?(?:喜歡|愛吃|愛喝|討厭|住在|叫什麼|名字|在做什麼|興趣|習慣|目標|專題|工作|生日).*?[？?]"
 )
 
 _INVALID_MEMORY_RE = re.compile(
-    r"([？?]$|(?:是什麼|是幾號|幾月幾號|是多少|是誰|在哪裡|嗎|呢)[？?]?$|\|\s*類型\s*=)",
+    r"([？?]$|(?:是什麼|是幾號|幾月幾號|是多少|是誰|在哪裡|如何|怎麼樣|怎麼辦|嗎|呢)[？?]?$|"
+    r"^(?:請問|請直接|告訴我|跟我說|幫我|麻煩|查一下|搜尋|給我看)|\|\s*類型\s*=)",
     re.IGNORECASE,
 )
 # 攔截輕量 1B 模型照抄 Prompt 佔位符或範例字樣寫入記憶
@@ -48,17 +64,48 @@ _PLACEHOLDER_MEMORY_RE = re.compile(
     r"^(?:繁體中文短句|中文短句|完整(?:的)?繁體中文短句|使用者(?:的)?個人事實|個人事實|事實內容|簡短描述|記憶內容|內容|<[^>]+>|\.\.\.|無)$",
     re.IGNORECASE,
 )
+# 合法記憶至少要包含個人陳述／主謂關係，擋掉「中央氣象署」「AccuWeather」「台北天氣」這類純名詞碎片
+_MEMORY_PREDICATE_RE = re.compile(
+    r"(?:使用者|主人|喜歡|討厭|愛吃|愛喝|最愛|偏好|偏愛|不吃|不喝|不加|過敏|住在|來自|名字|叫|"
+    r"就讀|科系|職業|工作|專題|專案|研究|目標|計畫|習慣|平常|每天|正在|準備|打算|想學|興趣|生日|養|常用|擅長|是)"
+)
 _RE_ENG_NUM = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*|\d+")
 _RE_CJK = re.compile(r"[\u4e00-\u9fff]+")
 _RE_SAFE_UID = re.compile(r"[^a-zA-Z0-9_-]")
 
 
-def _is_valid_memory_content(text: str) -> bool:
+def _is_bot_personal_question(last_bot_message: str) -> bool:
+    text = (last_bot_message or "").strip()
+    if not text or ("？" not in text and "?" not in text):
+        return False
+    return bool(_BOT_PERSONAL_QUESTION_RE.search(text))
+
+
+def _should_extract_personal_memory(user_message: str, last_bot_message: str = "") -> bool:
+    msg = (user_message or "").strip()
+    if len(msg) < 4:
+        return False
+    if _SELF_DISCLOSURE_RE.search(msg):
+        return True
+    # 若助理上一句明確在詢問使用者的個人偏好／背景，且使用者給了非問句的簡短陳述回答，才允許萃取
+    if _is_bot_personal_question(last_bot_message) and not _NON_PERSONAL_QUERY_RE.search(msg):
+        return True
+    return False
+
+
+def _is_valid_memory_content(text: str, source_message: str = "") -> bool:
     clean = (text or "").strip()
-    if len(clean) < 4 or len(clean) > 120:
+    if len(clean) < 5 or len(clean) > 120:
         return False
     if _INVALID_MEMORY_RE.search(clean) or _PLACEHOLDER_MEMORY_RE.search(clean):
         return False
+    if not _MEMORY_PREDICATE_RE.search(clean):
+        return False
+    # 防止 1B 小模型直接照抄 Prompt 的 Few-shot 範例文字（如「無糖拿鐵」）
+    if source_message:
+        for example_token in ("無糖拿鐵", "拿鐵", "研究所面試"):
+            if example_token in clean and example_token not in source_message:
+                return False
     return True
 
 
@@ -580,21 +627,38 @@ class MemorySystemManager:
         # 規則快速萃取（低延遲保底）
         regex_facts = extract_facts(msg)
         for rf in regex_facts:
-            if isinstance(rf, str) and _is_valid_memory_content(rf):
+            if isinstance(rf, str) and _is_valid_memory_content(rf, source_message=msg):
                 candidates.append({"content": rf.strip(), "type": "core", "importance": 7})
 
-        # 若命中個人事實線索，呼叫輕量 memory_model 進行結構化萃取
-        if not candidates and any(hint in msg for hint in PERSONAL_FACT_HINTS):
-            context_line = f"上一句助理提問：「{last_bot_message[:120]}」\n" if last_bot_message else ""
-            extract_prompt = f"""請從以下使用者訊息中提取值得長期記住的「使用者個人事實」（名字、喜好、目標、專案、習慣、近期計畫等）。
-規則：
-1. 每條 content 必須是根據「使用者訊息」改寫的具體繁體中文事實（嚴禁輸出任何佔位符或無關範例）。
-2. type 只能是 "core"（長期背景/稱呼/目標）、"preference"（喜好/工具偏好）或 "episodic"（近期事件/進行中任務）。
-3. importance 為 1 到 10 的整數。
-4. 若訊息只是打招呼、聊天撒嬌、誇獎或沒有具體個人事實，請務必直接回傳 {{"candidates": []}}。
+        # 僅在命中精準「自我揭露」或回應助理的個人提問時，才呼叫輕量 memory_model 進行結構化萃取
+        if not candidates and _should_extract_personal_memory(msg, last_bot_message):
+            context_line = (
+                f"上一句助理提問：「{last_bot_message[:100]}」\n"
+                if _is_bot_personal_question(last_bot_message)
+                else ""
+            )
+            extract_prompt = f"""你是嚴格的「個人長期記憶篩選器」。請只從「使用者訊息」中提取值得長期記住的使用者個人事實（姓名/稱呼、長期偏好、職業/科系、專案目標、生活習慣、飲食禁忌等）。
 
-輸出格式：只輸出單一合法 JSON 物件，鍵名為 "candidates"（陣列內每個物件包含 content、type、importance 三個欄位）。
+嚴格規則：
+1. 只依據「使用者訊息」提取；絕不可提取查詢主題、天氣、新聞、網站名稱（如氣象署、網站名）、技術名詞或使用者下達的指令。
+2. 每條 content 必須是以「使用者...」開頭的完整繁體中文陳述句，嚴禁輸出單純名詞碎片、問句或指令句。
+3. type 只能是 "core"（背景/稱呼/目標）、"preference"（喜好/禁忌/工具偏好）或 "episodic"（近期進行中的個人任務）。
+4. importance 為 1 到 10 的整數。
+5. 若訊息只是查詢資訊、請求幫忙、閒聊打招呼或沒有明確個人事實，請務必回傳 {{"candidates": []}}。
 
+範例 1：
+使用者訊息：「我平常喜歡喝拿鐵，不加糖」
+輸出：{{"candidates": [{{"content": "使用者平常喜歡喝無糖拿鐵", "type": "preference", "importance": 7}}]}}
+
+範例 2：
+使用者訊息：「請幫我查一下今天台北的天氣如何」
+輸出：{{"candidates": []}}
+
+範例 3：
+使用者訊息：「請直接告訴我你查到的結果」
+輸出：{{"candidates": []}}
+
+現在請處理以下訊息，只輸出單一合法 JSON 物件：
 {context_line}使用者訊息：「{msg}」"""
             extracted = await json_llm_caller(extract_prompt)
             raw_cands = (extracted or {}).get("candidates") or []
@@ -607,7 +671,7 @@ class MemorySystemManager:
                     norm_key = c_text.lower()
                     if norm_key in seen_cands:
                         continue
-                    if _is_valid_memory_content(c_text):
+                    if _is_valid_memory_content(c_text, source_message=msg):
                         seen_cands.add(norm_key)
                         candidates.append(
                             {

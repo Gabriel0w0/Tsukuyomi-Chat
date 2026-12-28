@@ -1565,7 +1565,13 @@ async def call_llm_and_parse_json(prompt: str) -> Optional[dict]:
             {"role": "user", "content": prompt},
         ]
         aux_llm = await _to_thread(_get_memory_model)
-        result_text = await _to_thread(aux_llm.invoke, messages, 384, 0.1)
+        result_text = await _to_thread(
+            aux_llm.invoke,
+            messages,
+            max_tokens=384,
+            temperature=0.1,
+            enable_thinking=False,
+        )
         _, answer_only = extract_thinking_and_reply(result_text)
         target_text = answer_only if answer_only else result_text
 
