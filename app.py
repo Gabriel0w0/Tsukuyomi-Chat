@@ -520,6 +520,22 @@ def clear_user_short_term_history(user_id: str, room_id: Optional[str] = None) -
         USER_CHAT_HISTORIES.pop(k, None)
 
 
+def rename_short_term_history(
+    user_id: str,
+    old_room_id: Optional[str],
+    new_room_id: Optional[str],
+) -> None:
+    """聊天室更名時同步遷移記憶體中的短期對話歷史"""
+    if not old_room_id or not new_room_id:
+        return
+    old_key = (user_id, _normalize_room_id(old_room_id))
+    new_key = (user_id, _normalize_room_id(new_room_id))
+    if old_key == new_key or old_key not in USER_CHAT_HISTORIES:
+        return
+    USER_CHAT_HISTORIES[new_key] = USER_CHAT_HISTORIES.pop(old_key)
+    USER_CHAT_HISTORIES.move_to_end(new_key)
+
+
 async def fetch_user_settings_dict(user_id: str) -> Dict[str, Any]:
     """統一讀取使用者設定（僅使用該使用者紀錄或環境變數作為預設，不跨請求覆寫全域環境變數）"""
     def _fetch():
@@ -3216,7 +3232,7 @@ async def inspect_context_window(req: Request, payload: ContextInspectPayload):
             if isinstance(t, dict)
         ]
     else:
-        history = get_short_term_history(user_id, session, room_id=room_id)
+        history = get_short_term_history(user_id, room_id=room_id)
 
     user_data = await get_user_data(user_id)
     if is_temporary:
@@ -3273,3 +3289,188 @@ async def inspect_context_window(req: Request, payload: ContextInspectPayload):
         current_message=draft_msg,
     )
     return JSONResponse({"success": True, "context_usage": usage})
+
+
+# =================== 聊天室自動標題生成與同步更名 API ===================
+
+_TITLE_PREFIX_RE = re.compile(
+    r"^(?:聊天室標題|對話標題|建議標題|標題|主題|Title|Chat Title)\s*[:：\-－]\s*",
+    re.IGNORECASE,
+)
+_TITLE_LEADING_BULLET_RE = re.compile(r"^(?:[-*•·]+|\d+[.)、])\s*")
+_TITLE_POLITE_PREFIX_RE = re.compile(
+    r"^(?:請問一下|請問|幫我|麻煩幫我|麻煩你|麻煩|可以幫我|可以|請幫我|請教一下|請教|想問一下|想請問|想問|你好|哈囉|嗨|月讀醬|月讀)[，,、\s]*"
+)
+_TITLE_DEGENERATE_SET = {
+    "標題",
+    "對話標題",
+    "聊天室標題",
+    "新對話",
+    "新聊天室",
+    "未命名",
+    "未命名對話",
+    "繁體中文",
+    "繁體中文短句",
+    "title",
+    "chat title",
+}
+
+
+class GenerateTitleRequest(BaseModel):
+    messages: List[Dict[str, str]] = Field(default_factory=list)
+    current_title: Optional[str] = None
+
+
+class RenameRoomRequest(BaseModel):
+    old_room_id: str = Field(..., min_length=1, max_length=128)
+    new_room_id: str = Field(..., min_length=1, max_length=128)
+
+
+def _clean_generated_title(raw_text: str) -> str:
+    """淨化模型輸出的聊天室標題，移除思考標記、前綴、引號與多餘標點"""
+    _, clean_reply = extract_thinking_and_reply(raw_text or "")
+    first_line = next((ln.strip() for ln in clean_reply.splitlines() if ln.strip()), "")
+    if not first_line:
+        return ""
+
+    cleaned = _TITLE_LEADING_BULLET_RE.sub("", first_line).strip()
+    cleaned = _TITLE_PREFIX_RE.sub("", cleaned).strip()
+    cleaned = cleaned.rstrip("。，,、；;：:！!？?….")
+    cleaned = cleaned.strip("「」『』\"'`《》〈〉【】()（）[]*#_~ ")
+    cleaned = cleaned.rstrip("。，,、；;：:！!？?….")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+
+    if len(cleaned) < 2 or cleaned.lower() in _TITLE_DEGENERATE_SET:
+        return ""
+    if len(cleaned) > 22:
+        cleaned = cleaned[:22].rstrip(" ，,、；;：:-")
+    return cleaned
+
+
+def _fallback_title_from_messages(messages: List[Dict[str, str]]) -> str:
+    """當輕量模型無法產生有效標題時，從首則使用者訊息安全萃取出精簡標題"""
+    first_user = ""
+    for m in messages:
+        role = str(m.get("role") or "").strip().lower()
+        text = str(m.get("text") or m.get("content") or "").strip()
+        if role == "user" and text:
+            first_user = text
+            break
+
+    if not first_user:
+        return ""
+
+    # 移除引用區塊、程式碼圍欄、網址與 Markdown 符號
+    lines = [ln.strip() for ln in first_user.splitlines() if ln.strip() and not ln.strip().startswith(">")]
+    candidate = " ".join(lines) if lines else first_user
+    candidate = re.sub(r"```[\s\S]*?```", " ", candidate)
+    candidate = re.sub(r"https?://\S+", " ", candidate)
+    candidate = re.sub(r"[`*_#\[\]()（）]", " ", candidate)
+    candidate = re.sub(r"\s+", " ", candidate).strip()
+    candidate = _TITLE_POLITE_PREFIX_RE.sub("", candidate).strip()
+    candidate = candidate.strip("「」『』\"'。，,、；;：:！!？?… ")
+
+    if not candidate:
+        return ""
+    return candidate[:18].strip()
+
+
+@app.post("/api/chat/generate-title")
+async def generate_chat_title(req: Request, payload: GenerateTitleRequest):
+    """使用輕量輔助模型根據對話內容自動產生精簡聊天室標題"""
+    ensure_user_id_in_session(req.session)
+
+    # 萃取前 4 則有效訊息（過濾預設歡迎詞，避免所有對話都偏向閒聊）
+    cleaned_msgs: List[Dict[str, str]] = []
+    for item in payload.messages[:8]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        if role not in ("user", "bot", "assistant"):
+            continue
+        text = str(item.get("text") or item.get("content") or "").strip()
+        if not text:
+            continue
+        if role in ("bot", "assistant") and not cleaned_msgs:
+            # 跳過開頭的系統歡迎語
+            continue
+        cleaned_msgs.append({
+            "role": "user" if role == "user" else "assistant",
+            "text": text[:450],
+        })
+        if len(cleaned_msgs) >= 4:
+            break
+
+    if not any(m["role"] == "user" for m in cleaned_msgs):
+        return JSONResponse({"success": False, "title": "", "detail": "對話中尚無使用者訊息"}, status_code=400)
+
+    fallback_title = _fallback_title_from_messages(cleaned_msgs)
+    convo_lines = [
+        f"{'使用者' if m['role'] == 'user' else '助手'}：{m['text']}"
+        for m in cleaned_msgs
+    ]
+    convo_excerpt = "\n".join(convo_lines)
+
+    prompt_messages = [
+        {
+            "role": "system",
+            "content": (
+                "你是對話標題命名助手。請根據使用者與助手的對話內容，總結出一個精簡明確的聊天室標題"
+                "（約 4 到 14 個中文字，或 2 到 6 個英文單字）。"
+                "只輸出標題本身，嚴禁加上引號、句號、前綴說明或換行，語言與對話主要語言一致。"
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                "使用者：請問 Python 的 asyncio.gather 和 create_task 有什麼差別？\n"
+                "助手：asyncio.gather 會等待多個協程並收集結果，create_task 則是立即排程背景任務。"
+            ),
+        },
+        {"role": "assistant", "content": "Python asyncio 差異解析"},
+        {
+            "role": "user",
+            "content": (
+                "使用者：週末想去台南吃美食，有推薦的行程嗎？\n"
+                "助手：推薦早上先去喝牛肉湯，中午吃鹹粥與碗粿，下午逛安平老街。"
+            ),
+        },
+        {"role": "assistant", "content": "台南週末美食行程規劃"},
+        {"role": "user", "content": convo_excerpt},
+    ]
+
+    generated_title = ""
+    used_fallback = False
+    try:
+        aux_llm = await _to_thread(_get_memory_model)
+        raw_output = await _to_thread(
+            aux_llm.invoke,
+            prompt_messages,
+            max_tokens=36,
+            temperature=0.2,
+            enable_thinking=False,
+        )
+        generated_title = _clean_generated_title(raw_output)
+        if generated_title:
+            logger.info(f"[AutoTitle] 生成標題成功: '{generated_title}'")
+    except Exception as e:
+        logger.warning(f"[AutoTitle] 輕量模型生成標題失敗，降級使用摘要萃取: {e}")
+
+    if not generated_title:
+        generated_title = fallback_title or "新對話"
+        used_fallback = True
+        logger.info(f"[AutoTitle] 使用降級標題: '{generated_title}'")
+
+    return JSONResponse({
+        "success": True,
+        "title": generated_title,
+        "fallback": used_fallback,
+    })
+
+
+@app.post("/api/chat/rename-room")
+async def rename_chat_room(req: Request, payload: RenameRoomRequest):
+    """前端聊天室更名時同步搬移後端短期對話紀錄"""
+    user_id = ensure_user_id_in_session(req.session)
+    rename_short_term_history(user_id, payload.old_room_id, payload.new_room_id)
+    return JSONResponse({"success": True})

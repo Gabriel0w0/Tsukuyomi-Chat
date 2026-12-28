@@ -1203,6 +1203,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.activeTypeWriterTimer = null;
       this.abortController = null;
       this.pendingImages = [];
+      this.autoTitlingRooms = new Set();
       this.thinkingLevel = localStorage.getItem('tsukuyomi_thinking_level') || 'auto';
 
       this.chatHistory = document.querySelector('.chat-history');
@@ -2130,11 +2131,13 @@ function updateChatModelBadge(modelName, syncVision = true) {
       const unpinned = items.filter(i => !i.pinned);
 
       [...pinned, ...unpinned].forEach(item => {
+        const isTitling = this.autoTitlingRooms.has(item.title);
         const li = document.createElement('li');
         li.className = 'chat-item'
           + (item.pinned ? ' pinned' : '')
           + (item.title === this.currentRoom ? ' active' : '')
-          + (item.matchedSnippet ? ' has-snippet' : '');
+          + (item.matchedSnippet ? ' has-snippet' : '')
+          + (isTitling ? ' is-titling' : '');
 
         const rowTop = document.createElement('div');
         rowTop.className = 'chat-item-row';
@@ -2144,7 +2147,15 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
         const title = document.createElement('span');
         title.className = 'chat-title';
-        title.textContent = item.title;
+        title.textContent = isTitling ? `${item.title}（命名中…）` : item.title;
+
+        const autoTitleBtn = document.createElement('button');
+        autoTitleBtn.type = 'button';
+        autoTitleBtn.className = 'auto-title-btn' + (isTitling ? ' is-loading' : '');
+        autoTitleBtn.title = isTitling ? 'AI 正在生成標題...' : 'AI 自動生成標題';
+        autoTitleBtn.innerHTML = isTitling
+          ? '<i class="fa-solid fa-spinner fa-spin"></i>'
+          : '<i class="fa-solid fa-wand-magic-sparkles"></i>';
 
         const exportBtn = document.createElement('button');
         exportBtn.type = 'button';
@@ -2172,7 +2183,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
           countBadge.title = `此聊天室有 ${item.matchCount} 則相符訊息`;
           rowTop.appendChild(countBadge);
         }
-        rowTop.append(exportBtn, pinBtn, deleteBtn);
+        rowTop.append(autoTitleBtn, exportBtn, pinBtn, deleteBtn);
         li.appendChild(rowTop);
 
         if (item.matchedSnippet) {
@@ -2183,8 +2194,13 @@ function updateChatModelBadge(modelName, syncVision = true) {
         }
 
         li.addEventListener('click', (e) => {
-          if (e.target.closest('.export-room-btn, .pin-btn, .delete-btn')) return;
+          if (e.target.closest('.auto-title-btn, .export-room-btn, .pin-btn, .delete-btn')) return;
           this.selectRoom(item.title, item.matchedMsgIndex);
+        });
+
+        autoTitleBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.autoGenerateRoomTitle(item.title, { force: true });
         });
 
         exportBtn.addEventListener('click', (e) => {
@@ -3135,6 +3151,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
             this.renderSidebar();
           }
 
+          if (!isTemporary) {
+            this.maybeAutoGenerateRoomTitle(targetRoom);
+          }
+
           if (event.audio_url) {
             lastAudioUrl = event.audio_url;
             safePlayAudio(lastAudioUrl);
@@ -3272,24 +3292,181 @@ function updateChatModelBadge(modelName, syncVision = true) {
       }
     }
 
+    _isDefaultPlaceholderTitle(title) {
+      const t = String(title || '').trim();
+      return /^(新對話|新聊天室|未命名對話)(\s*\(\d+\))?$/.test(t);
+    }
+
+    _ensureUniqueRoomTitle(baseTitle, excludeTitle = null) {
+      const cleanBase = String(baseTitle || '').replace(/\s+/g, ' ').trim() || '新對話';
+      if (!this.data[cleanBase] || cleanBase === excludeTitle) {
+        return cleanBase;
+      }
+      let idx = 2;
+      let candidate = `${cleanBase} (${idx})`;
+      while (this.data[candidate] && candidate !== excludeTitle) {
+        idx += 1;
+        candidate = `${cleanBase} (${idx})`;
+      }
+      return candidate;
+    }
+
+    _applyRoomRename(oldTitle, desiredNewTitle, options = {}) {
+      if (!oldTitle || !this.data[oldTitle]) return null;
+      const roomObj = this.data[oldTitle];
+      const cleanTitle = this._ensureUniqueRoomTitle(desiredNewTitle, oldTitle);
+
+      roomObj.autoTitlePending = false;
+      if (options.autoTitled) {
+        roomObj.autoTitled = true;
+      }
+
+      if (cleanTitle !== oldTitle) {
+        // 保留既有聊天室在資料結構中的順序，避免更名時側邊欄位置跳動
+        const nextData = {};
+        Object.keys(this.data).forEach((k) => {
+          if (k === oldTitle) {
+            nextData[cleanTitle] = roomObj;
+          } else {
+            nextData[k] = this.data[k];
+          }
+        });
+        this.data = nextData;
+
+        if (this.currentRoom === oldTitle) {
+          this.currentRoom = cleanTitle;
+        }
+        roomObj.needsHistorySync = true;
+
+        // 同步遷移該聊天室的 Artifacts 工作區與後端短期對話歷史
+        window.app?.artifacts?.renameRoomKey?.(oldTitle, cleanTitle);
+        fetch('/api/chat/rename-room', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ old_room_id: oldTitle, new_room_id: cleanTitle })
+        }).catch(() => {});
+      }
+
+      this.saveData();
+      this.renderSidebar();
+      if (roomObj.projectId) {
+        window.app?.projects?.renderSidebarProjects?.();
+        if (window.app?.projects?.isOverviewOpen && window.app?.projects?.activeProjectId === roomObj.projectId) {
+          window.app.projects.renderProjectRooms(roomObj.projectId);
+        }
+      }
+      return cleanTitle;
+    }
+
+    maybeAutoGenerateRoomTitle(roomTitle) {
+      if (!roomTitle || !this.data[roomTitle]) return;
+      const roomObj = this.data[roomTitle];
+      const msgs = Array.isArray(roomObj.messages) ? roomObj.messages : [];
+      const userMsgCount = msgs.filter(m => m && m.role === 'user' && String(m.text || '').trim()).length;
+
+      const shouldAutoTitle =
+        userMsgCount === 1 &&
+        (roomObj.autoTitlePending === true || this._isDefaultPlaceholderTitle(roomTitle));
+
+      if (!shouldAutoTitle) return;
+      this.autoGenerateRoomTitle(roomTitle, { force: false, silent: false });
+    }
+
+    async autoGenerateRoomTitle(roomTitle, { force = false, silent = false } = {}) {
+      if (!roomTitle || !this.data[roomTitle]) return null;
+      if (this.autoTitlingRooms.has(roomTitle)) return null;
+
+      const roomObj = this.data[roomTitle];
+      const rawMsgs = Array.isArray(roomObj.messages) ? roomObj.messages : [];
+      const validMsgs = rawMsgs
+        .filter(m => m && (m.role === 'user' || m.role === 'bot') && String(m.text || '').trim())
+        .slice(0, 6)
+        .map(m => ({ role: m.role, text: String(m.text || '').trim() }));
+
+      if (!validMsgs.some(m => m.role === 'user')) {
+        if (force && !silent) {
+          showToast('這個聊天室還沒有對話內容可以生成標題喔', 'warning');
+        }
+        return null;
+      }
+
+      this.autoTitlingRooms.add(roomTitle);
+      this.renderSidebar();
+      if (roomObj.projectId && window.app?.projects?.isOverviewOpen && window.app?.projects?.activeProjectId === roomObj.projectId) {
+        window.app.projects.renderProjectRooms(roomObj.projectId);
+      }
+
+      let renamedTitle = null;
+      try {
+        const res = await fetch('/api/chat/generate-title', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: validMsgs,
+            current_title: roomTitle
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success || !data.title) {
+          throw new Error(data.detail || '無法生成標題');
+        }
+
+        // 若等待期間使用者已手動更名或刪除該聊天室，避免覆蓋
+        const latestRoom = this.data[roomTitle];
+        if (!latestRoom) return null;
+        if (!force && latestRoom.autoTitlePending === false && !this._isDefaultPlaceholderTitle(roomTitle)) {
+          return null;
+        }
+
+        renamedTitle = this._applyRoomRename(roomTitle, data.title, { autoTitled: true });
+        if (renamedTitle && !silent) {
+          showToast(`✨ 已自動命名為「${renamedTitle}」`, 'success', 2400);
+        }
+      } catch (err) {
+        console.warn('[AutoTitle] 生成標題失敗:', err);
+        if (force && !silent) {
+          showToast(err.message || '自動生成標題失敗', 'error');
+        }
+      } finally {
+        this.autoTitlingRooms.delete(roomTitle);
+        this.renderSidebar();
+        const activeObj = this.data[renamedTitle || roomTitle];
+        if (activeObj?.projectId && window.app?.projects?.isOverviewOpen && window.app?.projects?.activeProjectId === activeObj.projectId) {
+          window.app.projects.renderProjectRooms(activeObj.projectId);
+        }
+      }
+      return renamedTitle;
+    }
+
     async createNewRoom() {
       const title = await showCustomPrompt({
         title: '新增聊天室',
-        message: '請幫聊天室取個名字',
-        defaultValue: '新聊天室',
-        placeholder: '例如：上課筆記、今晚讀書計畫...'
+        message: '可輸入自訂名稱，或留空按「確定」讓 AI 依首輪對話自動命名',
+        defaultValue: '',
+        placeholder: '留空將自動命名（例如：上課筆記、讀書計畫...）'
       });
-      if (!title || !title.trim()) return;
+      if (title === null) return;
 
-      const cleanTitle = title.trim();
-      if (this.data[cleanTitle]) {
+      const trimmed = title.trim();
+      const useAutoTitle = !trimmed || this._isDefaultPlaceholderTitle(trimmed);
+
+      let cleanTitle = trimmed;
+      if (useAutoTitle) {
+        cleanTitle = this._ensureUniqueRoomTitle(trimmed || '新對話');
+      } else if (this.data[cleanTitle]) {
         showToast('聊天室名稱已存在！', 'warning');
         return;
       }
-      this.data[cleanTitle] = { messages: [], pinned: false };
+
+      this.data[cleanTitle] = {
+        messages: [],
+        pinned: false,
+        autoTitlePending: useAutoTitle
+      };
       this.saveData();
       this.renderSidebar();
       this.selectRoom(cleanTitle);
+      this.chatInput?.focus();
     }
 
     async renameRoom(oldTitle) {
@@ -3306,13 +3483,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
         showToast('聊天室名稱已存在！', 'warning');
         return;
       }
-      this.data[cleanTitle] = this.data[oldTitle];
-      delete this.data[oldTitle];
-      if (this.currentRoom === oldTitle) {
-        this.currentRoom = cleanTitle;
-      }
-      this.saveData();
-      this.renderSidebar();
+      this._applyRoomRename(oldTitle, cleanTitle, { autoTitled: false });
       this.selectRoom(cleanTitle);
     }
 
@@ -5089,6 +5260,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       }
 
       roomTitles.forEach(title => {
+        const isTitling = this.chatManager.autoTitlingRooms?.has(title);
         const li = document.createElement('li');
         li.className = 'project-room-row';
 
@@ -5099,7 +5271,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
         icon.className = 'fa-regular fa-message';
 
         const titleSpan = document.createElement('span');
-        titleSpan.textContent = title;
+        titleSpan.textContent = isTitling ? `${title}（命名中…）` : title;
         titleSpan.style.overflow = 'hidden';
         titleSpan.style.textOverflow = 'ellipsis';
         titleSpan.style.whiteSpace = 'nowrap';
@@ -5110,6 +5282,19 @@ function updateChatModelBadge(modelName, syncVision = true) {
         right.style.display = 'flex';
         right.style.alignItems = 'center';
         right.style.gap = '8px';
+
+        const autoTitleBtn = document.createElement('button');
+        autoTitleBtn.type = 'button';
+        autoTitleBtn.className = 'project-file-row-del';
+        autoTitleBtn.title = isTitling ? 'AI 正在生成標題...' : 'AI 自動生成標題';
+        autoTitleBtn.disabled = Boolean(isTitling);
+        autoTitleBtn.innerHTML = isTitling
+          ? '<i class="fa-solid fa-spinner fa-spin"></i>'
+          : '<i class="fa-solid fa-wand-magic-sparkles"></i>';
+        autoTitleBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.chatManager.autoGenerateRoomTitle(title, { force: true });
+        });
 
         const exportBtn = document.createElement('button');
         exportBtn.type = 'button';
@@ -5145,7 +5330,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
         const chevron = document.createElement('i');
         chevron.className = 'fa-solid fa-chevron-right project-room-row-chevron';
 
-        right.append(exportBtn, delBtn, chevron);
+        right.append(autoTitleBtn, exportBtn, delBtn, chevron);
         li.append(left, right);
         li.addEventListener('click', () => {
           this.chatManager.selectRoom(title);
@@ -5423,7 +5608,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.chatManager.data[roomTitle] = {
         messages: [],
         pinned: false,
-        projectId: project.id
+        projectId: project.id,
+        autoTitlePending: true
       };
       this.chatManager.saveData();
       this.newChatInput.value = '';
@@ -5719,6 +5905,16 @@ function updateChatModelBadge(modelName, syncVision = true) {
     _getRoomKey() {
       if (this.chatManager?.isTemporaryChat) return '__temporary__';
       return this.chatManager?.currentRoom || '__default__';
+    }
+
+    renameRoomKey(oldTitle, newTitle) {
+      if (!oldTitle || !newTitle || oldTitle === newTitle) return;
+      if (!Object.prototype.hasOwnProperty.call(this.store, oldTitle)) return;
+      const oldList = Array.isArray(this.store[oldTitle]) ? this.store[oldTitle] : [];
+      const existing = Array.isArray(this.store[newTitle]) ? this.store[newTitle] : [];
+      this.store[newTitle] = [...existing, ...oldList];
+      delete this.store[oldTitle];
+      this._saveStore();
     }
 
     _normalizeLangInfo(rawLang, code = '') {

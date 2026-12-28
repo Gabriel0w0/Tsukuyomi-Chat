@@ -6727,7 +6727,8 @@ body.light-mode .text-quote-btn:hover {
   overflow-y: auto;
 }
 
-/* ==================== 聊天紀錄匯出與備份 ==================== */
+/* ==================== 聊天紀錄匯出、自動標題與備份 ==================== */
+.auto-title-btn,
 .export-room-btn {
   background: none;
   border: none;
@@ -6739,15 +6740,31 @@ body.light-mode .text-quote-btn:hover {
   transition: opacity 0.15s ease, color 0.15s ease, transform 0.15s ease;
 }
 
+.chat-item:hover .auto-title-btn,
+.chat-item.active .auto-title-btn,
+.chat-item.is-titling .auto-title-btn,
+.auto-title-btn:focus-visible,
 .chat-item:hover .export-room-btn,
 .chat-item.active .export-room-btn,
 .export-room-btn:focus-visible {
   opacity: 1;
 }
 
+.auto-title-btn:hover,
 .export-room-btn:hover {
   color: var(--accent-purple);
   transform: scale(1.08);
+}
+
+.auto-title-btn.is-loading {
+  color: var(--accent-purple);
+  pointer-events: none;
+  opacity: 1;
+}
+
+.chat-item.is-titling .chat-title {
+  opacity: 0.72;
+  font-style: italic;
 }
 
 .backup-summary-card {
