@@ -1304,10 +1304,13 @@ async def perform_chat_web_search(
     api_key: str,
     max_results: Optional[int] = None,
     recent_history: Optional[List[Dict[str, str]]] = None,
+    out_meta: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, List[Dict[str, str]]]:
     """三層聯網搜尋引擎：正則/1B 查詢改寫 -> Tavily (有 Key) -> SearXNG (有設定) -> DDGS (免費免 Key 備援)"""
     limit = max(1, int(max_results if max_results is not None else CHAT_SEARCH_MAX_RESULTS))
     search_query = await rewrite_search_query_with_1b(query, recent_history)
+    if out_meta is not None:
+        out_meta["rewritten_query"] = search_query
 
     def _search():
         clean_key = (api_key or os.environ.get("TAVILY_API_KEY") or "").strip()
@@ -1318,6 +1321,8 @@ async def perform_chat_web_search(
             try:
                 ctx, srcs = _search_via_tavily(search_query, clean_key, limit)
                 if ctx:
+                    if out_meta is not None:
+                        out_meta["provider"] = "Tavily"
                     logger.info(f"[WebSearch:Tavily] '{search_query}' -> 命中 {len(srcs)} 筆")
                     return ctx, srcs
             except Exception as e:
@@ -1328,6 +1333,8 @@ async def perform_chat_web_search(
             try:
                 ctx, srcs = _search_via_searxng(search_query, searxng_url, limit)
                 if ctx:
+                    if out_meta is not None:
+                        out_meta["provider"] = "SearXNG"
                     logger.info(f"[WebSearch:SearXNG] '{search_query}' -> 命中 {len(srcs)} 筆")
                     return ctx, srcs
             except Exception as e:
@@ -1337,6 +1344,8 @@ async def perform_chat_web_search(
         try:
             ctx, srcs = _search_via_duckduckgo(search_query, limit)
             if ctx:
+                if out_meta is not None:
+                    out_meta["provider"] = "DuckDuckGo"
                 logger.info(f"[WebSearch:DuckDuckGo] '{search_query}' -> 命中 {len(srcs)} 筆")
                 return ctx, srcs
         except Exception as e:
@@ -1658,6 +1667,29 @@ async def generate_tts(bot_reply: str, _unused_llm: Any = None) -> Optional[str]
         return None
 
 
+def _clip_inspector_text(text: str, max_chars: int = 12000) -> str:
+    s = str(text or "").strip()
+    if len(s) <= max_chars:
+        return s
+    omitted = len(s) - max_chars
+    return f"{s[:max_chars]}\n\n…（已截斷其餘 {omitted:,} 字元）"
+
+
+def _format_final_model_input(
+    messages: List[Dict[str, str]], image_count: int = 0, max_chars: int = 16000
+) -> str:
+    blocks: List[str] = []
+    total = len(messages)
+    for idx, msg in enumerate(messages):
+        role = str(msg.get("role", "user")).upper()
+        content = str(msg.get("content", "")).strip()
+        if idx == total - 1 and role == "USER" and image_count > 0:
+            img_note = f"[Attached Images: {image_count} image(s) omitted from text preview]"
+            content = f"{img_note}\n{content}" if content else img_note
+        blocks.append(f"=== [{idx + 1}] {role} ===\n{content}")
+    return _clip_inspector_text("\n\n".join(blocks), max_chars=max_chars)
+
+
 @dataclass
 class _PreparedChatTurn:
     user_id: str
@@ -1678,6 +1710,7 @@ class _PreparedChatTurn:
     context_usage: Dict[str, Any] = field(default_factory=dict)
     temperature: float = 0.35
     top_p: float = 0.85
+    request_inspector: Dict[str, Any] = field(default_factory=dict)
 
 
 async def _prepare_chat_turn(
@@ -1760,11 +1793,13 @@ async def _prepare_chat_turn(
                 session["chat_history"] = history[-3:]
     last_bot_msg = history[-1]["bot"] if history else ""
     history_snapshot = list(history)
+    web_search_meta: Dict[str, Any] = {"rewritten_query": "", "provider": "", "skipped_for_memory": False}
 
     async def _run_web_search() -> Tuple[str, List[Dict[str, str]], Optional[str]]:
         if not payload.use_search or is_default_image_only:
             return "", [], None
         if not is_temporary and is_pure_memory_recall_query(user_message):
+            web_search_meta["skipped_for_memory"] = True
             logger.info(f"[{log_prefix}] 偵測到個人記憶詢問 ('{user_message}')，自動略過網路搜尋以優先讀取長期記憶")
             return "", [], None
         tavily_key = user_settings["tavilyApiKey"]
@@ -1773,6 +1808,7 @@ async def _prepare_chat_turn(
             user_message,
             tavily_key,
             recent_history=history_snapshot,
+            out_meta=web_search_meta,
         )
         warn = None if ctx else "聯網搜尋未找到相關結果，已使用一般對話回覆"
         return ctx, srcs, warn
@@ -1937,6 +1973,53 @@ async def _prepare_chat_turn(
     if images:
         logger.info(f"[{log_prefix}] 使用者 {user_id} 附上 {len(images)} 張圖片進行多模態推論 ({active_model.model_name_or_path})")
 
+    core_count = len(retrieved_memories.get("core") or []) if not is_temporary else 0
+    recalled_count = len(retrieved_memories.get("recalled") or []) if not is_temporary else 0
+    search_summary_text = ""
+    if payload.use_search and not is_default_image_only:
+        if web_search_meta.get("skipped_for_memory"):
+            search_summary_text = f"原始提問：{user_message}\n狀態：偵測到個人記憶詢問，自動略過聯網搜尋以優先讀取長期記憶。"
+        else:
+            rewritten = web_search_meta.get("rewritten_query") or user_message
+            provider = web_search_meta.get("provider") or "未命中"
+            header = f"Original Query: {user_message}\nRewritten Query: {rewritten}\nProvider: {provider} · Results: {len(search_sources)}"
+            if search_context:
+                search_summary_text = f"{header}\n\n{search_context}"
+            elif search_warning:
+                search_summary_text = f"{header}\n\n{search_warning}"
+            else:
+                search_summary_text = header
+
+    request_inspector = {
+        "model_id": active_model.model_name_or_path,
+        "temperature": req_temperature,
+        "top_p": req_top_p,
+        "max_tokens": int(req_max_tokens or MAX_TOKENS),
+        "thinking_enabled": bool(enable_thinking),
+        "thinking_level": str(payload.thinking_level or "auto"),
+        "web_search_enabled": bool(payload.use_search and not is_default_image_only),
+        "web_search_skipped_for_memory": bool(web_search_meta.get("skipped_for_memory")),
+        "web_search_query": web_search_meta.get("rewritten_query") or (user_message if payload.use_search else ""),
+        "web_search_provider": web_search_meta.get("provider") or "",
+        "web_search_count": len(search_sources),
+        "memory_retrieval_enabled": not is_temporary,
+        "memory_core_count": core_count,
+        "memory_recalled_count": recalled_count,
+        "rag_enabled": bool(project_scope or payload.use_local_rag),
+        "rag_count": len(local_rag_sources),
+        "temporary": bool(is_temporary),
+        "attached_images": len(images),
+        "history_turns": len(history),
+        "message_count": len(messages),
+        "context_used_tokens": int(context_usage.get("used_tokens") or 0),
+        "context_max_tokens": int(context_usage.get("max_tokens") or 0),
+        "system_prompt": _clip_inspector_text(system_prompt, 12000),
+        "retrieved_memory": _clip_inspector_text(memory_prompt_for_stats, 6000),
+        "search_results": _clip_inspector_text(search_summary_text, 8000),
+        "rag_context": _clip_inspector_text(local_rag_context, 8000),
+        "final_model_input": _format_final_model_input(messages, image_count=len(images), max_chars=16000),
+    }
+
     prepared = _PreparedChatTurn(
         user_id=user_id,
         room_id=room_id,
@@ -1956,6 +2039,7 @@ async def _prepare_chat_turn(
         context_usage=context_usage,
         temperature=req_temperature,
         top_p=req_top_p,
+        request_inspector=request_inspector,
     )
     return prepared, None, 200
 
@@ -2131,6 +2215,7 @@ async def chat_stream(req: Request, payload: ChatPayload, background: Background
             "total_time": round(total_time, 2),
             "temperature": turn.temperature,
             "top_p": turn.top_p,
+            "request": turn.request_inspector,
         }
 
         if not payload.temporary:

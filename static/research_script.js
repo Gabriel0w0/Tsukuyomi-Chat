@@ -460,54 +460,268 @@ document.addEventListener('click', (e) => {
   openImageLightbox(list, clickedIdx);
 });
 
-// 推理統計彈出視窗（Inference statistics）
+// 推論請求與效能統計檢視器（Request Inspector + Inference statistics）
 function openInferenceStatsModal(stats) {
   if (!stats) return;
-  document.querySelector('.inference-stats-overlay')?.remove();
+  const existing = document.querySelector('.inference-stats-overlay');
+  if (existing) existing._cleanup?.();
 
   const overlay = document.createElement('div');
   overlay.className = 'inference-stats-overlay';
 
-  const rows = [
-    { label: 'Model', value: stats.model || 'Unknown' },
+  const req = (stats.request && typeof stats.request === 'object') ? stats.request : null;
+  const rawModel = String(req?.model_id || stats.raw_model || '');
+  const displayModel = stats.model || (rawModel.includes('/') ? rawModel.split('/').pop() : rawModel) || 'Unknown';
+  const tempVal = typeof req?.temperature === 'number'
+    ? req.temperature
+    : (typeof stats.temperature === 'number' ? stats.temperature : null);
+  const topPVal = typeof req?.top_p === 'number'
+    ? req.top_p
+    : (typeof stats.top_p === 'number' ? stats.top_p : null);
+
+  // 1. 推論請求設定（對齊 Request Inspector 欄位）
+  const requestRows = [
+    { label: 'Model', value: displayModel, title: rawModel || displayModel }
+  ];
+  if (tempVal !== null) {
+    requestRows.push({ label: 'Temperature', value: Number(tempVal).toFixed(2) });
+  }
+  if (topPVal !== null) {
+    requestRows.push({ label: 'Top-P', value: Number(topPVal).toFixed(2) });
+  }
+  if (req) {
+    const levelLabelMap = { deep: 'Deep', auto: 'Auto', instant: 'Instant' };
+    const lvl = levelLabelMap[req.thinking_level] || '';
+    requestRows.push({
+      label: 'Thinking',
+      value: req.thinking_enabled ? (lvl ? `Enabled (${lvl})` : 'Enabled') : 'Disabled',
+      muted: !req.thinking_enabled
+    });
+
+    let webVal = 'Disabled';
+    let webMuted = true;
+    if (req.web_search_enabled) {
+      webMuted = false;
+      if (req.web_search_skipped_for_memory) {
+        webVal = 'Skipped (記憶優先)';
+      } else if (Number(req.web_search_count || 0) > 0) {
+        const prov = req.web_search_provider ? `${req.web_search_provider} · ` : '';
+        webVal = `Enabled (${prov}${req.web_search_count} 筆)`;
+      } else {
+        webVal = 'Enabled (無命中)';
+      }
+    }
+    requestRows.push({ label: 'Web Search', value: webVal, muted: webMuted });
+
+    let memVal = 'Disabled (暫時對話)';
+    let memMuted = true;
+    if (req.memory_retrieval_enabled) {
+      memMuted = false;
+      const totalMem = Number(req.memory_core_count || 0) + Number(req.memory_recalled_count || 0);
+      memVal = totalMem > 0 ? `Enabled (${totalMem} 條)` : 'Enabled (0 條)';
+    }
+    requestRows.push({ label: 'Memory Retrieval', value: memVal, muted: memMuted });
+
+    if (req.rag_enabled || Number(req.rag_count || 0) > 0) {
+      requestRows.push({
+        label: 'Local RAG',
+        value: Number(req.rag_count || 0) > 0 ? `Enabled (${req.rag_count} 段)` : 'Enabled (0 段)',
+        muted: Number(req.rag_count || 0) === 0
+      });
+    }
+  }
+
+  // 2. 完整保留原本 Inference statistics 的效能指標
+  const perfRows = [
     { label: 'TTFT', value: `${Number(stats.ttft ?? 0).toFixed(2)} s` },
-    { label: 'Generation speed', value: `${Number(stats.speed ?? 0).toFixed(1)} tok/s` },
+    { label: 'Generation speed', value: `${Number(stats.speed ?? 0).toFixed(1)} tok/s`, accent: true },
     { label: 'Thinking tokens', value: `${Number(stats.thinking_tokens ?? 0).toLocaleString()}` },
     { label: 'Response tokens', value: `${Number(stats.response_tokens ?? 0).toLocaleString()}` },
     { label: 'Total time', value: `${Number(stats.total_time ?? 0).toFixed(2)} s` }
   ];
-  if (typeof stats.temperature === 'number' && typeof stats.top_p === 'number') {
-    rows.push({
-      label: 'Sampling',
-      value: `T=${Number(stats.temperature).toFixed(2)} · Top-P=${Number(stats.top_p).toFixed(2)}`
+  if (req && Number(req.context_max_tokens || 0) > 0) {
+    perfRows.push({
+      label: 'Context window',
+      value: `${Number(req.context_used_tokens || 0).toLocaleString()} / ${Number(req.context_max_tokens).toLocaleString()} tok`
     });
   }
 
-  const rowsHtml = rows.map(r => `
+  const renderRows = (list) => list.map(r => `
     <div class="inference-stat-row">
       <span class="inference-stat-label">${escapeHtml(r.label)}</span>
-      <span class="inference-stat-value">${escapeHtml(r.value)}</span>
+      <span class="inference-stat-value${r.muted ? ' is-muted' : ''}${r.accent ? ' is-accent' : ''}"${r.title ? ` title="${escapeHtml(r.title)}"` : ''}>${escapeHtml(r.value)}</span>
     </div>
   `).join('');
 
+  // 3. 可展開並一鍵複製的檢視區（對齊 Request Inspector 下半部）
+  const accordionSpecs = [];
+  if (req) {
+    const sysText = String(req.system_prompt || '').trim();
+    const memText = String(req.retrieved_memory || '').trim();
+    const searchText = String(req.search_results || '').trim();
+    const ragText = String(req.rag_context || '').trim();
+    const finalInputText = String(req.final_model_input || '').trim();
+
+    accordionSpecs.push({
+      id: 'system_prompt',
+      title: 'System Prompt',
+      meta: sysText ? `${sysText.length.toLocaleString()} chars` : '空',
+      content: sysText,
+      emptyText: '（本輪無 System Prompt）'
+    });
+    accordionSpecs.push({
+      id: 'retrieved_memory',
+      title: 'Retrieved Memory',
+      meta: memText
+        ? `${Number(req.memory_core_count || 0) + Number(req.memory_recalled_count || 0)} 條`
+        : (req.temporary ? '暫時對話' : '無命中'),
+      content: memText,
+      emptyText: req.temporary ? '（暫時對話模式，未讀取長期記憶）' : '（本輪未檢索到相關長期記憶）'
+    });
+    accordionSpecs.push({
+      id: 'search_results',
+      title: 'Search Query & Results',
+      meta: req.web_search_enabled
+        ? (req.web_search_skipped_for_memory ? '已略過' : `${Number(req.web_search_count || 0)} 筆`)
+        : '未啟用',
+      content: searchText,
+      emptyText: req.web_search_enabled ? '（聯網搜尋未命中結果）' : '（本輪未啟用聯網搜尋）'
+    });
+    if (req.rag_enabled || ragText) {
+      accordionSpecs.push({
+        id: 'rag_context',
+        title: 'Local RAG Context',
+        meta: ragText ? `${Number(req.rag_count || 0)} 段` : '無命中',
+        content: ragText,
+        emptyText: '（本輪未命中本機知識庫文件）'
+      });
+    }
+    accordionSpecs.push({
+      id: 'final_model_input',
+      title: 'Final Model Input',
+      meta: Number(req.message_count || 0) > 0
+        ? `${req.message_count} msgs${Number(req.attached_images || 0) > 0 ? ` · ${req.attached_images} img` : ''}`
+        : (finalInputText ? `${finalInputText.length.toLocaleString()} chars` : '空'),
+      content: finalInputText,
+      emptyText: '（無模型輸入快照）'
+    });
+  }
+
+  const accordionsHtml = req
+    ? `
+      <div class="req-inspector-accordions">
+        ${accordionSpecs.map((item, idx) => `
+          <div class="req-accordion-item" data-acc-idx="${idx}">
+            <div class="req-accordion-row">
+              <button type="button" class="req-accordion-toggle" aria-expanded="false">
+                <i class="fa-solid fa-chevron-right req-accordion-chevron" aria-hidden="true"></i>
+                <span>${escapeHtml(item.title)}</span>
+                <span class="req-accordion-meta">${escapeHtml(item.meta)}</span>
+              </button>
+              <button type="button" class="req-accordion-copy" data-copy-idx="${idx}" title="複製 ${escapeHtml(item.title)}" ${item.content ? '' : 'disabled'}>
+                <i class="fa-regular fa-copy"></i>
+              </button>
+            </div>
+            <div class="req-accordion-panel hidden">
+              <pre class="req-accordion-pre${item.content ? '' : ' is-empty'}">${escapeHtml(item.content || item.emptyText)}</pre>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `
+    : `<div class="req-inspector-legacy-note">此為舊版對話紀錄，僅保留推論效能統計；新對話將自動記錄完整請求快照。</div>`;
+
   overlay.innerHTML = `
-    <div class="inference-stats-modal" role="dialog" aria-modal="true" aria-label="Inference statistics">
-      <button type="button" class="inference-stats-close" title="關閉">
-        <i class="fa-solid fa-xmark"></i>
-      </button>
-      <h3 class="inference-stats-title">Inference statistics</h3>
-      <div class="inference-stats-list">
-        ${rowsHtml}
+    <div class="inference-stats-modal" role="dialog" aria-modal="true" aria-label="Request Inspector">
+      <div class="req-inspector-header">
+        <div class="req-inspector-title-group">
+          <span class="req-inspector-icon" aria-hidden="true">
+            <svg viewBox="0 0 20 20" fill="none">
+              <rect x="2.2" y="2.2" width="15.6" height="15.6" rx="3.4" stroke="currentColor" stroke-width="1.7"/>
+              <path d="M5.5 12.2L8.3 9.2L10.8 11.4L14.5 7.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <h3 class="inference-stats-title">Request Inspector</h3>
+        </div>
+        <div class="req-inspector-header-right">
+          <span class="req-inspector-subtitle">推論請求</span>
+          <button type="button" class="inference-stats-close" title="關閉 (Esc)" aria-label="關閉">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+      </div>
+
+      <div class="req-inspector-body">
+        <div class="req-inspector-section">
+          <div class="inference-stats-list">
+            ${renderRows(requestRows)}
+          </div>
+        </div>
+
+        <div class="req-inspector-section">
+          <div class="req-inspector-section-head">
+            <span>Inference Statistics</span>
+            <span>效能統計</span>
+          </div>
+          <div class="inference-stats-list">
+            ${renderRows(perfRows)}
+          </div>
+        </div>
+
+        ${accordionsHtml}
       </div>
     </div>
   `;
+
+  // 折疊展開事件
+  overlay.querySelectorAll('.req-accordion-item').forEach((itemEl) => {
+    const toggleBtn = itemEl.querySelector('.req-accordion-toggle');
+    const panelEl = itemEl.querySelector('.req-accordion-panel');
+    toggleBtn?.addEventListener('click', () => {
+      const willOpen = panelEl.classList.contains('hidden');
+      panelEl.classList.toggle('hidden', !willOpen);
+      itemEl.classList.toggle('open', willOpen);
+      toggleBtn.setAttribute('aria-expanded', String(willOpen));
+    });
+  });
+
+  // 右側單獨複製按鈕
+  overlay.querySelectorAll('.req-accordion-copy').forEach((copyBtn) => {
+    copyBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const idx = Number(copyBtn.dataset.copyIdx);
+      const spec = accordionSpecs[idx];
+      if (!spec || !spec.content) return;
+      try {
+        await navigator.clipboard.writeText(spec.content);
+        copyBtn.classList.add('copied');
+        copyBtn.innerHTML = '<i class="fa-solid fa-check"></i>';
+        showToast(`已複製 ${spec.title}`, 'success', 1800);
+        setTimeout(() => {
+          copyBtn.classList.remove('copied');
+          copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i>';
+        }, 1500);
+      } catch (err) {
+        showToast('複製失敗，請手動選取內容', 'error', 2200);
+      }
+    });
+  });
 
   const close = () => {
     overlay.classList.remove('show');
     document.removeEventListener('keydown', onEsc);
     setTimeout(() => overlay.remove(), 180);
   };
-  const onEsc = (e) => { if (e.key === 'Escape') close(); };
+  overlay._cleanup = () => {
+    document.removeEventListener('keydown', onEsc);
+    overlay.remove();
+  };
+  const onEsc = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    }
+  };
 
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) close();
@@ -1610,12 +1824,18 @@ function updateChatModelBadge(modelName, syncVision = true) {
         if (e.name === 'QuotaExceededError') {
           try {
             Object.values(this.data).forEach(room => {
-              (room.messages || []).slice(0, -4).forEach(m => { delete m.images; });
+              (room.messages || []).slice(0, -6).forEach(m => {
+                delete m.images;
+                if (m.stats?.request) delete m.stats.request;
+                if (Array.isArray(m.versions)) {
+                  m.versions.forEach(v => { if (v?.stats?.request) delete v.stats.request; });
+                }
+              });
             });
             localStorage.setItem(this.storageKey, JSON.stringify(this.data));
             return;
           } catch (retryErr) {
-            console.error("清理舊圖後仍無法保存聊天數據:", retryErr);
+            console.error("清理舊圖與請求快照後仍無法保存聊天數據:", retryErr);
           }
         }
         console.error("保存聊天數據失敗:", e);
@@ -2899,13 +3119,13 @@ function updateChatModelBadge(modelName, syncVision = true) {
         const statsBtn = document.createElement('button');
         statsBtn.type = 'button';
         statsBtn.className = 'msg-action-btn msg-stats-btn';
-        statsBtn.title = '查看推理統計資訊';
+        statsBtn.title = '查看 Request Inspector 與推論效能統計';
         statsBtn.innerHTML = `
           <svg class="stats-inline-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
             <rect x="2.2" y="2.2" width="15.6" height="15.6" rx="3.2" stroke="currentColor" stroke-width="1.6"/>
             <path d="M5.5 12.2L8.3 9.2L10.8 11.4L14.5 7.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-          <span>Generation stats</span>
+          <span>Request Inspector</span>
         `;
         statsBtn.addEventListener('click', () => openInferenceStatsModal(msg.stats));
         actionsBar.appendChild(statsBtn);
