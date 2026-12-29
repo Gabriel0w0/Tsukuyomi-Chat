@@ -382,6 +382,21 @@
                       <i class="fa-solid fa-check model-check-icon"></i>
                     </li>
                   </ul>
+                  <!-- 底部即時記憶體監控與一鍵釋放 RAM -->
+                  <div class="model-dropdown-mem-footer" id="quickMemFooter">
+                    <div class="quick-mem-top">
+                      <div class="quick-mem-text">
+                        <span id="quickMemSummary">RAM 偵測中...</span>
+                        <span id="quickResidentModelsHint" class="quick-mem-sub">讀取駐留模型中...</span>
+                      </div>
+                      <button type="button" id="quickUnloadModelsBtn" class="quick-unload-btn" title="卸載所有駐留模型並釋放 RAM">
+                        <i class="fa-solid fa-broom"></i> 釋放 RAM
+                      </button>
+                    </div>
+                    <div class="runtime-mem-bar-track compact">
+                      <div id="quickMemBarFill" class="runtime-mem-bar-fill" style="width: 0%"></div>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -1029,6 +1044,58 @@
               <button type="button" id="refreshModelsBtn" class="models-refresh-btn" title="重新掃描本機快取">
                 <i class="fa-solid fa-rotate"></i>
               </button>
+            </div>
+
+            <!-- 本機記憶體／模型駐留監控與一鍵釋放 RAM 卡片 -->
+            <div class="runtime-memory-card" id="runtimeMemoryCard">
+              <div class="runtime-mem-header">
+                <div class="runtime-mem-title-group">
+                  <i class="fa-solid fa-memory"></i>
+                  <span>本機記憶體與模型駐留</span>
+                  <span id="runtimeMemBackendBadge" class="runtime-mem-badge">偵測中</span>
+                </div>
+                <div class="runtime-mem-header-actions">
+                  <button type="button" id="refreshRuntimeMemBtn" class="runtime-icon-btn" title="重新讀取記憶體狀態">
+                    <i class="fa-solid fa-rotate"></i>
+                  </button>
+                  <button type="button" id="unloadAllModelsBtn" class="runtime-unload-all-btn" title="卸載全部駐留模型並釋放 RAM">
+                    <i class="fa-solid fa-broom"></i> 一鍵卸載釋放 RAM
+                  </button>
+                </div>
+              </div>
+
+              <div class="runtime-mem-usage-row">
+                <span class="runtime-mem-usage-label">
+                  <span id="runtimeSysMemTitle">系統記憶體</span>：
+                  <strong id="runtimeSysMemLabel">-- / -- GB</strong>
+                </span>
+                <span id="runtimeSysMemPct" class="runtime-mem-pct">0%</span>
+              </div>
+              <div class="runtime-mem-bar-track">
+                <div id="runtimeSysMemBarFill" class="runtime-mem-bar-fill" style="width: 0%"></div>
+              </div>
+
+              <div class="runtime-mem-submetrics">
+                <div class="runtime-submetric-item" id="runtimeMlxMetricItem">
+                  <span class="submetric-label">MLX GPU 記憶體</span>
+                  <strong id="runtimeMlxMemVal">--</strong>
+                </div>
+                <div class="runtime-submetric-item">
+                  <span class="submetric-label">本程式常駐 (RSS)</span>
+                  <strong id="runtimeProcessRssVal">--</strong>
+                </div>
+                <div class="runtime-submetric-item">
+                  <span class="submetric-label">駐留模型數</span>
+                  <strong id="runtimeLoadedCountVal">0</strong>
+                </div>
+              </div>
+
+              <div class="runtime-loaded-section">
+                <div class="runtime-loaded-label">目前駐留於記憶體中的模型</div>
+                <div id="runtimeLoadedModelsList" class="runtime-loaded-models-list">
+                  <div class="runtime-loaded-empty">讀取駐留狀態中...</div>
+                </div>
+              </div>
             </div>
 
             <div class="models-storage-bar">

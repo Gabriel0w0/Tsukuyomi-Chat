@@ -7756,6 +7756,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       selectorBtn.classList.toggle('active', !isHidden);
       if (!isHidden) {
         refreshQuickModelList();
+        window.refreshRuntimeMemory?.();
       }
     });
 
@@ -7851,6 +7852,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       modelsPanel.classList.remove('hidden');
       showFamiliesLevel();
       fetchCatalog();
+      window.refreshRuntimeMemory?.();
     }
 
     function closeSubpage() {
@@ -8186,7 +8188,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
         closeSubpage();
       }
     });
-    refreshBtn?.addEventListener('click', () => fetchCatalog(false));
+    refreshBtn?.addEventListener('click', () => {
+      fetchCatalog(false);
+      window.refreshRuntimeMemory?.();
+    });
 
     if (customDownloadBtn && customInput) {
       const handleCustomDownload = () => {
@@ -8209,12 +8214,265 @@ function updateChatModelBadge(modelName, syncVision = true) {
     });
 
     window.openModelManagerSubpage = openSubpage;
+    window.refreshModelCatalog = fetchCatalog;
+  }
+
+  function setupRuntimeMemoryMonitor() {
+    const quickFooter = document.getElementById('quickMemFooter');
+    const quickSummary = document.getElementById('quickMemSummary');
+    const quickHint = document.getElementById('quickResidentModelsHint');
+    const quickBarFill = document.getElementById('quickMemBarFill');
+    const quickUnloadBtn = document.getElementById('quickUnloadModelsBtn');
+
+    const backendBadge = document.getElementById('runtimeMemBackendBadge');
+    const sysTitleEl = document.getElementById('runtimeSysMemTitle');
+    const sysLabelEl = document.getElementById('runtimeSysMemLabel');
+    const sysPctEl = document.getElementById('runtimeSysMemPct');
+    const sysBarFill = document.getElementById('runtimeSysMemBarFill');
+    const mlxMetricItem = document.getElementById('runtimeMlxMetricItem');
+    const mlxMemVal = document.getElementById('runtimeMlxMemVal');
+    const rssVal = document.getElementById('runtimeProcessRssVal');
+    const loadedCountVal = document.getElementById('runtimeLoadedCountVal');
+    const loadedListEl = document.getElementById('runtimeLoadedModelsList');
+    const refreshMemBtn = document.getElementById('refreshRuntimeMemBtn');
+    const unloadAllBtn = document.getElementById('unloadAllModelsBtn');
+
+    let isUnloading = false;
+
+    const formatMemBytes = (bytes) => {
+      const n = Number(bytes || 0);
+      if (!Number.isFinite(n) || n <= 0) return '0 MB';
+      if (n >= 1024 ** 3) return `${(n / (1024 ** 3)).toFixed(2)} GB`;
+      if (n >= 1024 ** 2) return `${Math.round(n / (1024 ** 2))} MB`;
+      return `${Math.max(1, Math.round(n / 1024))} KB`;
+    };
+
+    const shortModelName = (repoId) => {
+      const s = String(repoId || '').trim();
+      return s.includes('/') ? s.split('/').pop() : s;
+    };
+
+    const roleShortLabel = (role) => {
+      if (role === 'chat') return 'Chat LLM';
+      if (role === 'memory') return 'Memory LLM';
+      if (role === 'embedder') return 'Embedding';
+      return role || 'Model';
+    };
+
+    const applyBarLevel = (el, pct) => {
+      if (!el) return;
+      el.classList.remove('warn', 'danger');
+      if (pct >= 88) el.classList.add('danger');
+      else if (pct >= 75) el.classList.add('warn');
+    };
+
+    function renderStatus(data) {
+      if (!data || typeof data !== 'object') return;
+
+      const sys = data.system_memory || {};
+      const totalB = Number(sys.total_bytes || 0);
+      const usedB = Number(sys.used_bytes || 0);
+      const pct = Math.max(0, Math.min(100, Number(sys.percent || 0)));
+      const models = Array.isArray(data.models) ? data.models : [];
+      const mlx = data.mlx_memory || null;
+      const rssB = Number(data.process_rss_bytes || 0);
+
+      const usedStr = totalB > 0 ? `${(usedB / (1024 ** 3)).toFixed(1)}` : '--';
+      const totalStr = totalB > 0 ? `${(totalB / (1024 ** 3)).toFixed(1)}` : '--';
+      const memTitle = sys.unified ? 'Unified Memory' : '系統記憶體';
+
+      // 1. 更新聊天室快速模型下拉選單底部
+      if (quickSummary) {
+        quickSummary.textContent = totalB > 0
+          ? `${sys.unified ? 'Unified' : 'RAM'} ${usedStr} / ${totalStr} GB (${pct.toFixed(0)}%)`
+          : `本程式常駐 ${formatMemBytes(rssB)}`;
+      }
+      if (quickHint) {
+        if (models.length === 0) {
+          quickHint.textContent = '目前無駐留模型';
+        } else {
+          const names = models.map(m => shortModelName(m.model_id)).join(' · ');
+          quickHint.textContent = `駐留 ${models.length} 個：${names}`;
+        }
+      }
+      if (quickBarFill) {
+        quickBarFill.style.width = `${pct.toFixed(1)}%`;
+        applyBarLevel(quickBarFill, pct);
+      }
+
+      // 2. 更新模型管理頁完整記憶體卡片
+      if (backendBadge) {
+        const b = (data.backend || '').toUpperCase();
+        backendBadge.textContent = data.is_apple_silicon
+          ? `Apple Silicon · ${b || 'MLX'}`
+          : (b || 'Local');
+      }
+      if (sysTitleEl) sysTitleEl.textContent = memTitle;
+      if (sysLabelEl) {
+        sysLabelEl.textContent = totalB > 0 ? `${usedStr} / ${totalStr} GB` : '無法偵測';
+      }
+      if (sysPctEl) {
+        sysPctEl.textContent = `${pct.toFixed(1)}%`;
+        applyBarLevel(sysPctEl, pct);
+      }
+      if (sysBarFill) {
+        sysBarFill.style.width = `${pct.toFixed(1)}%`;
+        applyBarLevel(sysBarFill, pct);
+      }
+
+      if (mlxMetricItem && mlxMemVal) {
+        if (mlx && typeof mlx.total_bytes === 'number') {
+          mlxMetricItem.classList.remove('hidden');
+          mlxMemVal.textContent = `${formatMemBytes(mlx.active_bytes)} (+${formatMemBytes(mlx.cache_bytes)} 快取)`;
+        } else {
+          mlxMemVal.textContent = '非 MLX 模式';
+        }
+      }
+      if (rssVal) rssVal.textContent = formatMemBytes(rssB);
+      if (loadedCountVal) loadedCountVal.textContent = `${models.length} 個`;
+
+      if (loadedListEl) {
+        loadedListEl.innerHTML = '';
+        if (models.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'runtime-loaded-empty';
+          empty.textContent = '目前無駐留模型，記憶體已釋放 ✨（下次對話時將自動按需載入）';
+          loadedListEl.appendChild(empty);
+        } else {
+          models.forEach((m) => {
+            const row = document.createElement('div');
+            row.className = 'runtime-loaded-row';
+
+            const info = document.createElement('div');
+            info.className = 'runtime-loaded-info';
+
+            const badge = document.createElement('span');
+            badge.className = `runtime-role-badge role-${m.role || 'chat'}`;
+            badge.textContent = roleShortLabel(m.role);
+
+            const nameSpan = document.createElement('span');
+            nameSpan.className = 'runtime-model-name';
+            nameSpan.textContent = shortModelName(m.model_id);
+            nameSpan.title = `${m.model_id} (${m.device || ''})`;
+
+            const stateSpan = document.createElement('span');
+            stateSpan.className = `runtime-model-state${m.busy ? ' busy' : ''}`;
+            stateSpan.textContent = m.busy ? '推論中' : '待機中';
+
+            info.append(badge, nameSpan, stateSpan);
+
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'runtime-unload-one-btn';
+            btn.textContent = '卸載';
+            btn.disabled = Boolean(m.busy || isUnloading);
+            btn.title = m.busy ? '此模型正在推論中，請稍候再卸載' : `卸載 ${shortModelName(m.model_id)} 以釋放記憶體`;
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              unloadModels(m.role, btn);
+            });
+
+            row.append(info, btn);
+            loadedListEl.appendChild(row);
+          });
+        }
+      }
+    }
+
+    async function refreshRuntimeMemory(silent = true) {
+      if (!silent && refreshMemBtn) {
+        refreshMemBtn.querySelector('i')?.classList.add('fa-spin');
+      }
+      try {
+        const res = await fetch('/api/system/memory');
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (data && data.success) {
+          renderStatus(data);
+        }
+        return data;
+      } catch (e) {
+        console.debug('[RuntimeMem] 讀取記憶體狀態失敗:', e);
+        return null;
+      } finally {
+        if (!silent && refreshMemBtn) {
+          refreshMemBtn.querySelector('i')?.classList.remove('fa-spin');
+        }
+      }
+    }
+
+    async function unloadModels(target = 'all', triggerBtn = null) {
+      if (isUnloading) return;
+      isUnloading = true;
+      const origHtml = triggerBtn ? triggerBtn.innerHTML : '';
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 釋放中...';
+      }
+      if (quickUnloadBtn && quickUnloadBtn !== triggerBtn) quickUnloadBtn.disabled = true;
+      if (unloadAllBtn && unloadAllBtn !== triggerBtn) unloadAllBtn.disabled = true;
+
+      try {
+        const res = await fetch('/api/system/unload-models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || '卸載失敗');
+        }
+
+        if (data.status) {
+          renderStatus(data.status);
+        }
+
+        const unloadedCount = Array.isArray(data.unloaded) ? data.unloaded.length : 0;
+        const skippedCount = Array.isArray(data.skipped_busy) ? data.skipped_busy.length : 0;
+        const freedBytes = Math.max(Number(data.freed_mlx_bytes || 0), Number(data.freed_rss_bytes || 0));
+        const freedText = freedBytes > 5 * 1024 * 1024 ? `（釋放約 ${formatMemBytes(freedBytes)}）` : '';
+
+        if (unloadedCount > 0 && skippedCount === 0) {
+          showToast(`🧹 已卸載 ${unloadedCount} 個駐留模型${freedText}`, 'success', 3000);
+        } else if (unloadedCount > 0 && skippedCount > 0) {
+          showToast(`已卸載 ${unloadedCount} 個閒置模型${freedText}，另有 ${skippedCount} 個正推論中已略過`, 'warning', 3600);
+        } else if (skippedCount > 0) {
+          showToast('目前模型正在推論中，請等回覆結束後再卸載', 'warning', 3000);
+        } else {
+          showToast(`目前沒有駐留模型，已清理快取${freedText}`, 'info', 2400);
+        }
+
+        window.refreshModelCatalog?.(true);
+      } catch (e) {
+        showToast(e.message || '釋放記憶體失敗', 'error');
+      } finally {
+        isUnloading = false;
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.innerHTML = origHtml;
+        }
+        if (quickUnloadBtn) quickUnloadBtn.disabled = false;
+        if (unloadAllBtn) unloadAllBtn.disabled = false;
+      }
+    }
+
+    quickFooter?.addEventListener('click', (e) => e.stopPropagation());
+    quickUnloadBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      unloadModels('all', quickUnloadBtn);
+    });
+    unloadAllBtn?.addEventListener('click', () => unloadModels('all', unloadAllBtn));
+    refreshMemBtn?.addEventListener('click', () => refreshRuntimeMemory(false));
+
+    window.refreshRuntimeMemory = () => refreshRuntimeMemory(true);
+    refreshRuntimeMemory(true);
   }
 
   document.addEventListener('DOMContentLoaded', () => {
     initSettingsPage();
     setupQuickModelSwitcher();
     initModelManagerSubpage();
+    setupRuntimeMemoryMonitor();
   });
 
   window.getSettings = loadSettings;

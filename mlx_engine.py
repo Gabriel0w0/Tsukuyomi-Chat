@@ -10,9 +10,11 @@ import inspect
 import io
 import json
 import logging
+import os
 import platform
 import queue
 import re
+import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -1044,17 +1046,24 @@ class MLXChatModel:
 
 # ==================== 4. 記憶體清理與全域單例管理 ====================
 def _clear_gpu_memory():
-    """跨平台釋放 VRAM (CUDA) 或 Unified Memory (Metal)"""
+    """跨平台釋放 VRAM (CUDA) 或 Unified Memory (Metal / MPS)"""
     gc.collect()
     if BACKEND == "mlx":
-        if hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
-            mx.metal.clear_cache()
-        elif hasattr(mx, "clear_cache"):
+        if hasattr(mx, "clear_cache"):
             mx.clear_cache()
-    elif BACKEND == "torch":
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-            torch.cuda.ipc_collect()
+        elif hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
+            mx.metal.clear_cache()
+    try:
+        import torch as _torch
+
+        if _torch.cuda.is_available():
+            _torch.cuda.empty_cache()
+            _torch.cuda.ipc_collect()
+        elif hasattr(_torch, "mps") and hasattr(_torch.mps, "empty_cache"):
+            if hasattr(_torch.backends, "mps") and _torch.backends.mps.is_available():
+                _torch.mps.empty_cache()
+    except Exception:
+        pass
 
 
 _shared_llm_instance: Optional[MLXChatModel] = None
@@ -1175,14 +1184,19 @@ class ThreadSafeEmbedder:
     執行緒安全的 SentenceTransformer 共用封裝：
     - 統一供 MemorySystemManager、LocalFileRAGManager 與 Researcher RAGPipeline 共用唯一實例，消除 3 倍重複記憶體佔用。
     - 對 .encode() 加鎖，避免多執行緒同時操作 PyTorch MPS / CUDA 引發 Command Buffer 競爭崩潰。
+    - 支援主動卸載釋放 RAM，下次呼叫 .encode() 時自動無縫延遲重載。
     """
 
     def __init__(self, model_name: str, device: Optional[str] = None):
-        from sentence_transformers import SentenceTransformer
-
         self.model_name = model_name
         self.device = device or _detect_embed_device()
         self._encode_lock = threading.Lock()
+        self._model: Optional[Any] = None
+        self._load_model()
+
+    def _load_model(self) -> None:
+        from sentence_transformers import SentenceTransformer
+
         logger.info(f"🧠 載入全域共用 Embedding 模型: {self.model_name} (Device: {self.device})")
         # 降低 httpx / httpx2 日誌層級，避免 HF Hub 探測選用檔案的 404 訊息洗版
         for _noisy in ("httpx", "httpx2"):
@@ -1198,12 +1212,32 @@ class ThreadSafeEmbedder:
             logger.info(f"🌐 本機快取未命中，正在從 HuggingFace 下載 Embedding 模型: {self.model_name}")
             self._model = SentenceTransformer(self.model_name, device=self.device)
 
+    @property
+    def is_loaded(self) -> bool:
+        return self._model is not None
+
+    def unload(self) -> bool:
+        with self._encode_lock:
+            if self._model is None:
+                return False
+            logger.info(f"🧹 正在卸載共用 Embedding 模型並釋放記憶體: {self.model_name}")
+            self._model = None
+            _clear_gpu_memory()
+            return True
+
     def encode(self, sentences: Any, *args: Any, **kwargs: Any) -> Any:
         with self._encode_lock:
+            if self._model is None:
+                self._load_model()
             return self._model.encode(sentences, *args, **kwargs)
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self._model, name)
+        if name.startswith("_"):
+            raise AttributeError(name)
+        with self._encode_lock:
+            if self._model is None:
+                self._load_model()
+            return getattr(self._model, name)
 
 
 _shared_embedders: Dict[str, ThreadSafeEmbedder] = {}
@@ -1219,3 +1253,292 @@ def get_shared_embedder(
         if key not in _shared_embedders:
             _shared_embedders[key] = ThreadSafeEmbedder(key)
         return _shared_embedders[key]
+
+
+# ==================== 6. 本機系統記憶體、駐留模型監控與一鍵卸載 ====================
+def get_system_memory_info() -> Dict[str, Any]:
+    """跨平台取得系統記憶體使用量（優先 psutil，無安裝時自動使用 macOS vm_stat/sysctl 或 Linux /proc/meminfo）"""
+    try:
+        import psutil  # type: ignore
+
+        vm = psutil.virtual_memory()
+        total = int(vm.total)
+        avail = int(vm.available)
+        used = max(0, total - avail)
+        pct = round((used / total) * 100.0, 1) if total > 0 else 0.0
+        return {
+            "total_bytes": total,
+            "used_bytes": used,
+            "available_bytes": avail,
+            "percent": pct,
+            "unified": bool(IS_APPLE_SILICON),
+        }
+    except Exception:
+        pass
+
+    # macOS 零依賴讀取（與活動監視器一致：Active + Wired + Compressed）
+    if sys.platform == "darwin":
+        try:
+            total = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=2).strip())
+            vm_out = subprocess.check_output(["vm_stat"], text=True, timeout=2)
+            page_size = 16384 if IS_APPLE_SILICON else 4096
+            m_ps = re.search(r"page size of (\d+) bytes", vm_out)
+            if m_ps:
+                page_size = int(m_ps.group(1))
+
+            def _pages(label: str) -> int:
+                m = re.search(rf"^{re.escape(label)}:\s+(\d+)\.", vm_out, re.MULTILINE)
+                return int(m.group(1)) if m else 0
+
+            active = _pages("Pages active")
+            wired = _pages("Pages wired down")
+            compressed = _pages("Pages occupied by compressor")
+            used = max(0, min(total, (active + wired + compressed) * page_size))
+            avail = max(0, total - used)
+            pct = round((used / total) * 100.0, 1) if total > 0 else 0.0
+            return {
+                "total_bytes": total,
+                "used_bytes": used,
+                "available_bytes": avail,
+                "percent": pct,
+                "unified": bool(IS_APPLE_SILICON),
+            }
+        except Exception as e:
+            logger.debug(f"[SysMem] macOS vm_stat 讀取失敗: {e}")
+
+    # Linux 零依賴讀取 /proc/meminfo
+    try:
+        meminfo: Dict[str, int] = {}
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                parts = line.split(":")
+                if len(parts) == 2:
+                    key = parts[0].strip()
+                    val_tokens = parts[1].strip().split()
+                    if val_tokens and val_tokens[0].isdigit():
+                        meminfo[key] = int(val_tokens[0]) * 1024
+        total = meminfo.get("MemTotal", 0)
+        avail = meminfo.get("MemAvailable", meminfo.get("MemFree", 0))
+        used = max(0, total - avail)
+        pct = round((used / total) * 100.0, 1) if total > 0 else 0.0
+        return {
+            "total_bytes": total,
+            "used_bytes": used,
+            "available_bytes": avail,
+            "percent": pct,
+            "unified": False,
+        }
+    except Exception:
+        return {
+            "total_bytes": 0,
+            "used_bytes": 0,
+            "available_bytes": 0,
+            "percent": 0.0,
+            "unified": bool(IS_APPLE_SILICON),
+        }
+
+
+def get_process_rss_bytes() -> int:
+    """取得目前 Python 後端行程實際常駐記憶體 (RSS bytes)"""
+    try:
+        import psutil  # type: ignore
+
+        return int(psutil.Process(os.getpid()).memory_info().rss)
+    except Exception:
+        pass
+
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(
+                ["ps", "-o", "rss=", "-p", str(os.getpid())],
+                text=True,
+                timeout=2,
+            ).strip()
+            if out.isdigit():
+                return int(out) * 1024
+        except Exception:
+            pass
+
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return int(parts[1]) * 1024
+    except Exception:
+        pass
+    return 0
+
+
+def get_mlx_memory_info() -> Optional[Dict[str, int]]:
+    """取得 Apple Silicon MLX Metal 當前活躍／快取／峰值記憶體（非 MLX 環境回傳 None）"""
+    if BACKEND != "mlx":
+        return None
+    try:
+        active = 0
+        cache = 0
+        peak = 0
+        if hasattr(mx, "get_active_memory"):
+            active = int(mx.get_active_memory())
+            cache = int(mx.get_cache_memory()) if hasattr(mx, "get_cache_memory") else 0
+            peak = int(mx.get_peak_memory()) if hasattr(mx, "get_peak_memory") else 0
+        elif hasattr(mx, "metal") and hasattr(mx.metal, "get_active_memory"):
+            active = int(mx.metal.get_active_memory())
+            cache = int(mx.metal.get_cache_memory()) if hasattr(mx.metal, "get_cache_memory") else 0
+            peak = int(mx.metal.get_peak_memory()) if hasattr(mx.metal, "get_peak_memory") else 0
+        return {
+            "active_bytes": active,
+            "cache_bytes": cache,
+            "peak_bytes": peak,
+            "total_bytes": active + cache,
+        }
+    except Exception:
+        return None
+
+
+def get_loaded_models_status() -> Dict[str, Any]:
+    """彙整目前駐留於記憶體中的所有模型、系統記憶體與 MLX GPU 記憶體狀態"""
+    models: List[Dict[str, Any]] = []
+
+    chat_inst = _shared_llm_instance
+    if chat_inst is not None and not chat_inst._unloaded and chat_inst.model is not None:
+        models.append(
+            {
+                "role": "chat",
+                "role_label": "主聊天模型 (Chat LLM)",
+                "model_id": chat_inst.model_name_or_path,
+                "actual_model_id": chat_inst.actual_model_id,
+                "active_leases": int(getattr(chat_inst, "_active_leases", 0)),
+                "busy": int(getattr(chat_inst, "_active_leases", 0)) > 0,
+                "supports_vision": bool(chat_inst.supports_vision),
+                "device": "Apple Metal (MLX)" if BACKEND == "mlx" else "PyTorch",
+            }
+        )
+
+    mem_inst = _memory_llm_instance
+    if mem_inst is not None and not mem_inst._unloaded and mem_inst.model is not None:
+        models.append(
+            {
+                "role": "memory",
+                "role_label": "背景記憶模型 (Memory LLM)",
+                "model_id": mem_inst.model_name_or_path,
+                "actual_model_id": mem_inst.actual_model_id,
+                "active_leases": int(getattr(mem_inst, "_active_leases", 0)),
+                "busy": int(getattr(mem_inst, "_active_leases", 0)) > 0,
+                "supports_vision": False,
+                "device": "Apple Metal (MLX)" if BACKEND == "mlx" else "PyTorch",
+            }
+        )
+
+    with _embedder_lock:
+        for emb in _shared_embedders.values():
+            if emb.is_loaded:
+                models.append(
+                    {
+                        "role": "embedder",
+                        "role_label": "向量檢索模型 (Embedding)",
+                        "model_id": emb.model_name,
+                        "actual_model_id": emb.model_name,
+                        "active_leases": 0,
+                        "busy": False,
+                        "supports_vision": False,
+                        "device": str(emb.device).upper(),
+                    }
+                )
+
+    return {
+        "backend": BACKEND,
+        "is_apple_silicon": bool(IS_APPLE_SILICON),
+        "system_memory": get_system_memory_info(),
+        "process_rss_bytes": get_process_rss_bytes(),
+        "mlx_memory": get_mlx_memory_info(),
+        "models": models,
+        "loaded_count": len(models),
+    }
+
+
+def unload_resident_models(target: str = "all") -> Dict[str, Any]:
+    """
+    安全卸載駐留中的模型以立即釋放系統 RAM / Metal Unified Memory：
+    - target: "all" | "chat" | "memory" | "embedder" | "cache_only"
+    - 若目標模型正有推論租約進行中，會安全略過並回報 skipped_busy，絕不中途中斷推論導致崩潰。
+    """
+    global _shared_llm_instance, _memory_llm_instance
+
+    scope = (target or "all").strip().lower()
+    before_rss = get_process_rss_bytes()
+    before_mlx = (get_mlx_memory_info() or {}).get("total_bytes", 0)
+
+    unloaded: List[Dict[str, str]] = []
+    skipped_busy: List[Dict[str, str]] = []
+
+    if scope in ("all", "chat"):
+        old_chat: Optional[MLXChatModel] = None
+        with _instance_lock:
+            inst = _shared_llm_instance
+            if inst is not None and not inst._unloaded and inst.model is not None:
+                if int(getattr(inst, "_active_leases", 0)) > 0:
+                    skipped_busy.append({"role": "chat", "model_id": inst.model_name_or_path})
+                else:
+                    old_chat = inst
+                    _shared_llm_instance = None
+        if old_chat is not None:
+            model_id = old_chat.model_name_or_path
+
+            def _do_unload_chat():
+                nonlocal old_chat
+                with MLXChatModel._gpu_lock:
+                    old_chat.unload()
+                    del old_chat
+                    _clear_gpu_memory()
+
+            MLXChatModel._gpu_executor.submit(_do_unload_chat).result()
+            unloaded.append({"role": "chat", "model_id": model_id})
+
+    if scope in ("all", "memory"):
+        old_mem: Optional[MLXChatModel] = None
+        with _memory_lock:
+            inst = _memory_llm_instance
+            if inst is not None and not inst._unloaded and inst.model is not None:
+                if int(getattr(inst, "_active_leases", 0)) > 0:
+                    skipped_busy.append({"role": "memory", "model_id": inst.model_name_or_path})
+                else:
+                    old_mem = inst
+                    _memory_llm_instance = None
+        if old_mem is not None:
+            model_id = old_mem.model_name_or_path
+
+            def _do_unload_mem():
+                nonlocal old_mem
+                with MLXChatModel._gpu_lock:
+                    old_mem.unload()
+                    del old_mem
+                    _clear_gpu_memory()
+
+            MLXChatModel._gpu_executor.submit(_do_unload_mem).result()
+            unloaded.append({"role": "memory", "model_id": model_id})
+
+    if scope in ("all", "embedder"):
+        with _embedder_lock:
+            embedders_snapshot = list(_shared_embedders.values())
+        for emb in embedders_snapshot:
+            if emb.unload():
+                unloaded.append({"role": "embedder", "model_id": emb.model_name})
+
+    # 無論有沒有卸載模型，都清一次 Python GC 與 Metal/CUDA Cache
+    _clear_gpu_memory()
+
+    after_rss = get_process_rss_bytes()
+    after_mlx = (get_mlx_memory_info() or {}).get("total_bytes", 0)
+    freed_rss = max(0, before_rss - after_rss)
+    freed_mlx = max(0, before_mlx - after_mlx)
+
+    return {
+        "target": scope,
+        "unloaded": unloaded,
+        "skipped_busy": skipped_busy,
+        "freed_rss_bytes": freed_rss,
+        "freed_mlx_bytes": freed_mlx,
+        "status": get_loaded_models_status(),
+    }

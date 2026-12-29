@@ -7787,3 +7787,397 @@ body.light-theme .inference-reset-btn {
   background: #f4f4f5;
   border-color: rgba(0, 0, 0, 0.1);
 }
+
+/* ==================== 本機記憶體／模型駐留監控與一鍵卸載 ==================== */
+.model-dropdown-mem-footer {
+  margin-top: 6px;
+  padding: 10px 12px 10px;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  background: rgba(158, 134, 255, 0.04);
+  border-radius: 0 0 12px 12px;
+}
+
+.quick-mem-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.quick-mem-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.quick-mem-sub {
+  font-size: 0.71rem;
+  font-weight: 400;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-unload-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(167, 139, 250, 0.4);
+  background: rgba(158, 134, 255, 0.14);
+  color: #ddd6fe;
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.quick-unload-btn:hover:not(:disabled) {
+  background: rgba(158, 134, 255, 0.24);
+  border-color: rgba(167, 139, 250, 0.72);
+  color: #ffffff;
+}
+
+.quick-unload-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+body.light-theme .quick-unload-btn {
+  color: #5b21b6;
+  background: rgba(124, 92, 255, 0.12);
+  border-color: rgba(124, 92, 255, 0.35);
+}
+
+body.light-theme .quick-unload-btn:hover:not(:disabled) {
+  background: rgba(124, 92, 255, 0.2);
+  color: #4c1d95;
+}
+
+/* 模型管理頁頂部：完整記憶體監控卡片 */
+.runtime-memory-card {
+  padding: 15px 16px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.runtime-mem-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.runtime-mem-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.runtime-mem-title-group i {
+  color: var(--accent-purple);
+}
+
+.runtime-mem-badge {
+  font-size: 0.71rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(158, 134, 255, 0.14);
+  color: #c4b5fd;
+  border: 1px solid rgba(158, 134, 255, 0.32);
+}
+
+body.light-theme .runtime-mem-badge {
+  color: #6d28d9;
+}
+
+.runtime-mem-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.runtime-icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.runtime-icon-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-purple);
+}
+
+.runtime-unload-all-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(167, 139, 250, 0.45);
+  background: rgba(158, 134, 255, 0.16);
+  color: #ede9fe;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.runtime-unload-all-btn:hover:not(:disabled) {
+  background: rgba(158, 134, 255, 0.28);
+  border-color: rgba(167, 139, 250, 0.8);
+  color: #ffffff;
+}
+
+.runtime-unload-all-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+body.light-theme .runtime-unload-all-btn {
+  color: #5b21b6;
+  background: rgba(124, 92, 255, 0.12);
+}
+
+.runtime-mem-usage-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.83rem;
+  color: var(--text-secondary);
+}
+
+.runtime-mem-usage-label strong {
+  color: var(--text-primary);
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.84rem;
+}
+
+.runtime-mem-pct {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #c4b5fd;
+}
+
+body.light-theme .runtime-mem-pct {
+  color: #6d28d9;
+}
+
+.runtime-mem-pct.warn {
+  color: #f59e0b;
+}
+
+.runtime-mem-pct.danger {
+  color: #ef4444;
+}
+
+.runtime-mem-bar-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  overflow: hidden;
+}
+
+.runtime-mem-bar-track.compact {
+  height: 4px;
+}
+
+.runtime-mem-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #8b5cf6, #c084fc);
+  transition: width 0.35s ease, background 0.25s ease;
+}
+
+.runtime-mem-bar-fill.warn {
+  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+}
+
+.runtime-mem-bar-fill.danger {
+  background: linear-gradient(90deg, #ef4444, #f87171);
+}
+
+.runtime-mem-submetrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.runtime-submetric-item {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.submetric-label {
+  font-size: 0.72rem;
+  color: var(--text-tertiary);
+}
+
+.runtime-submetric-item strong {
+  font-size: 0.84rem;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text-primary);
+}
+
+.runtime-loaded-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 2px;
+}
+
+.runtime-loaded-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.runtime-loaded-models-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.runtime-loaded-empty {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-color);
+  font-size: 0.8rem;
+  color: var(--text-tertiary);
+  text-align: center;
+}
+
+.runtime-loaded-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+}
+
+.runtime-loaded-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.runtime-role-badge {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: rgba(158, 134, 255, 0.16);
+  color: #c4b5fd;
+}
+
+.runtime-role-badge.role-memory {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+}
+
+.runtime-role-badge.role-embedder {
+  background: rgba(52, 211, 153, 0.14);
+  color: #6ee7b7;
+}
+
+body.light-theme .runtime-role-badge {
+  color: #6d28d9;
+}
+
+body.light-theme .runtime-role-badge.role-memory {
+  color: #0369a1;
+}
+
+body.light-theme .runtime-role-badge.role-embedder {
+  color: #047857;
+}
+
+.runtime-model-name {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runtime-model-state {
+  font-size: 0.72rem;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.runtime-model-state.busy {
+  color: #f59e0b;
+  font-weight: 600;
+}
+
+.runtime-unload-one-btn {
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.runtime-unload-one-btn:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.runtime-unload-one-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

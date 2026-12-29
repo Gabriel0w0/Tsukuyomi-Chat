@@ -56,6 +56,8 @@ from mlx_engine import (
     get_memory_llm,
     check_model_supports_vision,
     check_model_supports_thinking,
+    get_loaded_models_status,
+    unload_resident_models,
 )
 
 from memory_manager import MemorySystemManager
@@ -3860,3 +3862,48 @@ async def rename_chat_room(req: Request, payload: RenameRoomRequest):
     user_id = ensure_user_id_in_session(req.session)
     rename_short_term_history(user_id, payload.old_room_id, payload.new_room_id)
     return JSONResponse({"success": True})
+
+
+# =================== 本機記憶體／駐留模型監控與一鍵卸載 API ===================
+
+class UnloadModelsRequest(BaseModel):
+    target: str = "all"  # "all" | "chat" | "memory" | "embedder" | "cache_only"
+
+
+@app.get("/api/system/memory")
+async def get_system_memory_status():
+    """回傳目前本機系統記憶體（Unified Memory / RAM）、MLX Metal 記憶體與駐留模型清單"""
+    status = await _to_thread(get_loaded_models_status)
+    return JSONResponse({"success": True, **status})
+
+
+@app.post("/api/system/unload-models")
+async def unload_models_endpoint(payload: UnloadModelsRequest):
+    """安全卸載指定或全部駐留模型，並清理 Metal/CUDA 與 Python 記憶體快取"""
+    global chat_model, memory_model
+
+    target = (payload.target or "all").strip().lower()
+    if target not in ("all", "chat", "memory", "embedder", "cache_only"):
+        return JSONResponse({"success": False, "error": "無效的卸載目標"}, status_code=400)
+
+    def _do_unload() -> Dict[str, Any]:
+        global chat_model, memory_model
+        res = unload_resident_models(target=target)
+        unloaded_roles = {item.get("role") for item in res.get("unloaded", [])}
+        if "chat" in unloaded_roles or (
+            target in ("all", "chat") and chat_model is not None and getattr(chat_model, "_unloaded", False)
+        ):
+            chat_model = None
+        if "memory" in unloaded_roles or (
+            target in ("all", "memory") and memory_model is not None and getattr(memory_model, "_unloaded", False)
+        ):
+            memory_model = None
+        return res
+
+    result = await _to_thread(_do_unload)
+    logger.info(
+        f"[SysMem] 執行卸載 (target={target}): unloaded={len(result.get('unloaded', []))}, "
+        f"skipped_busy={len(result.get('skipped_busy', []))}, "
+        f"freed_mlx={result.get('freed_mlx_bytes', 0)}, freed_rss={result.get('freed_rss_bytes', 0)}"
+    )
+    return JSONResponse({"success": True, **result})
