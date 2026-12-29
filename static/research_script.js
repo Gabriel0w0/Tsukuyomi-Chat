@@ -99,27 +99,346 @@ function updateThinkingCapability(modelName, serverThinkingFlag = null) {
 }
 window.updateThinkingCapability = updateThinkingCapability;
 
-// 全螢幕圖片檢視燈箱
-function openImageLightbox(src) {
-  if (!src) return;
-  document.querySelector('.image-lightbox-overlay')?.remove();
+// 全螢幕圖片放大燈箱（支援縮放、拖曳平移、旋轉、多圖切換、下載與鍵盤快捷鍵）
+function openImageLightbox(srcOrList, initialIndex = 0) {
+  const rawList = Array.isArray(srcOrList) ? srcOrList : [srcOrList];
+  const images = rawList
+    .map(item => (typeof item === 'string' ? { src: item, alt: '圖片預覽' } : item))
+    .filter(item => item && item.src);
+  if (images.length === 0) return;
+
+  const existing = document.querySelector('.image-lightbox-overlay');
+  if (existing) existing._cleanup?.();
+
+  let activeIdx = Math.max(0, Math.min(Number(initialIndex) || 0, images.length - 1));
+  let scale = 1;
+  let rotation = 0;
+  let panX = 0;
+  let panY = 0;
+  let isDragging = false;
+  let didDrag = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let dragOrigX = 0;
+  let dragOrigY = 0;
+
   const overlay = document.createElement('div');
   overlay.className = 'image-lightbox-overlay';
-  const img = document.createElement('img');
-  img.src = src;
-  img.alt = '圖片預覽';
-  img.addEventListener('click', (e) => e.stopPropagation());
-  overlay.appendChild(img);
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', '圖片放大檢視');
+
+  overlay.innerHTML = `
+    <div class="lightbox-topbar">
+      <span class="lightbox-meta-pill lightbox-counter ${images.length > 1 ? '' : 'hidden'}"></span>
+      <span class="lightbox-meta-pill lightbox-dims hidden"></span>
+      <div class="lightbox-divider lightbox-meta-divider ${images.length > 1 ? '' : 'hidden'}"></div>
+      <button type="button" class="lightbox-tool-btn" data-lb="zoom-out" title="縮小 (-)">
+        <i class="fa-solid fa-magnifying-glass-minus"></i>
+      </button>
+      <button type="button" class="lightbox-tool-btn lightbox-zoom-label" data-lb="reset" title="重設為 100% (0)">100%</button>
+      <button type="button" class="lightbox-tool-btn" data-lb="zoom-in" title="放大 (+)">
+        <i class="fa-solid fa-magnifying-glass-plus"></i>
+      </button>
+      <button type="button" class="lightbox-tool-btn" data-lb="rotate" title="旋轉 90° (R)">
+        <i class="fa-solid fa-rotate-right"></i>
+      </button>
+      <button type="button" class="lightbox-tool-btn" data-lb="download" title="下載圖片">
+        <i class="fa-solid fa-download"></i>
+      </button>
+      <div class="lightbox-divider"></div>
+      <button type="button" class="lightbox-tool-btn close-btn" data-lb="close" title="關閉 (Esc)">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+
+    <button type="button" class="lightbox-nav-btn prev ${images.length > 1 ? '' : 'hidden'}" title="上一張 (←)">
+      <i class="fa-solid fa-chevron-left"></i>
+    </button>
+    <button type="button" class="lightbox-nav-btn next ${images.length > 1 ? '' : 'hidden'}" title="下一張 (→)">
+      <i class="fa-solid fa-chevron-right"></i>
+    </button>
+
+    <div class="lightbox-stage">
+      <img class="lightbox-main-img" alt="圖片預覽" draggable="false">
+    </div>
+
+    <div class="lightbox-thumbs-bar ${images.length > 1 ? '' : 'hidden'}"></div>
+    <div class="lightbox-hint-caption ${images.length > 1 ? 'hidden' : ''}">滾輪或雙擊可縮放 · 放大後可拖曳平移 · Esc 關閉</div>
+  `;
+
+  const topbar = overlay.querySelector('.lightbox-topbar');
+  const counterEl = overlay.querySelector('.lightbox-counter');
+  const dimsEl = overlay.querySelector('.lightbox-dims');
+  const metaDivider = overlay.querySelector('.lightbox-meta-divider');
+  const zoomLabelBtn = overlay.querySelector('.lightbox-zoom-label');
+  const prevBtn = overlay.querySelector('.lightbox-nav-btn.prev');
+  const nextBtn = overlay.querySelector('.lightbox-nav-btn.next');
+  const stage = overlay.querySelector('.lightbox-stage');
+  const mainImg = overlay.querySelector('.lightbox-main-img');
+  const thumbsBar = overlay.querySelector('.lightbox-thumbs-bar');
+
+  const syncMetaDivider = () => {
+    if (!metaDivider) return;
+    const hasCounter = images.length > 1;
+    const hasDims = dimsEl && !dimsEl.classList.contains('hidden');
+    metaDivider.classList.toggle('hidden', !hasCounter && !hasDims);
+  };
+
+  const updateDims = () => {
+    if (dimsEl && mainImg.naturalWidth > 0 && mainImg.naturalHeight > 0) {
+      dimsEl.textContent = `${mainImg.naturalWidth}×${mainImg.naturalHeight}`;
+      dimsEl.classList.remove('hidden');
+      syncMetaDivider();
+    }
+  };
+
+  const applyTransform = () => {
+    if (scale <= 1) {
+      panX = 0;
+      panY = 0;
+    }
+    mainImg.style.transform = `translate(${panX}px, ${panY}px) scale(${scale}) rotate(${rotation}deg)`;
+    mainImg.classList.toggle('is-zoomed', scale > 1);
+    if (zoomLabelBtn) zoomLabelBtn.textContent = `${Math.round(scale * 100)}%`;
+  };
+
+  const resetView = () => {
+    scale = 1;
+    rotation = 0;
+    panX = 0;
+    panY = 0;
+    applyTransform();
+  };
+
+  const setZoom = (nextScale) => {
+    scale = Math.max(0.5, Math.min(5, Math.round(nextScale * 100) / 100));
+    applyTransform();
+  };
+
+  const renderThumbs = () => {
+    if (!thumbsBar || images.length <= 1) return;
+    thumbsBar.innerHTML = '';
+    images.forEach((item, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `lightbox-thumb-btn${idx === activeIdx ? ' active' : ''}`;
+      btn.title = `第 ${idx + 1} 張`;
+      const tImg = document.createElement('img');
+      tImg.src = item.src;
+      tImg.alt = item.alt || `圖片 ${idx + 1}`;
+      btn.appendChild(tImg);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        showAt(idx);
+      });
+      thumbsBar.appendChild(btn);
+    });
+  };
+
+  const showAt = (idx) => {
+    activeIdx = ((idx % images.length) + images.length) % images.length;
+    const current = images[activeIdx];
+    resetView();
+    if (dimsEl) dimsEl.classList.add('hidden');
+    syncMetaDivider();
+    mainImg.src = current.src;
+    mainImg.alt = current.alt || '圖片預覽';
+    if (mainImg.complete && mainImg.naturalWidth > 0) {
+      updateDims();
+    }
+    if (counterEl && images.length > 1) {
+      counterEl.textContent = `${activeIdx + 1} / ${images.length}`;
+    }
+    if (thumbsBar && images.length > 1) {
+      thumbsBar.querySelectorAll('.lightbox-thumb-btn').forEach((b, i) => {
+        b.classList.toggle('active', i === activeIdx);
+      });
+    }
+  };
+
+  const downloadCurrent = () => {
+    const current = images[activeIdx];
+    if (!current?.src) return;
+    const a = document.createElement('a');
+    a.href = current.src;
+    let ext = 'png';
+    const dataMatch = /^data:image\/([a-zA-Z0-9+.-]+);/i.exec(current.src);
+    if (dataMatch) {
+      ext = dataMatch[1].toLowerCase().replace('jpeg', 'jpg').replace('svg+xml', 'svg');
+    } else {
+      const urlExt = /\.([a-zA-Z0-9]{2,5})(?:[?#]|$)/.exec(current.src);
+      if (urlExt) ext = urlExt[1].toLowerCase();
+    }
+    a.download = `tsukuyomi-image-${activeIdx + 1}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  mainImg.addEventListener('load', updateDims);
+
+  // 工具列按鈕
+  topbar.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const btn = e.target.closest('[data-lb]');
+    if (!btn) return;
+    const act = btn.dataset.lb;
+    if (act === 'zoom-in') setZoom(scale * 1.25);
+    else if (act === 'zoom-out') setZoom(scale / 1.25);
+    else if (act === 'reset') resetView();
+    else if (act === 'rotate') {
+      rotation = (rotation + 90) % 360;
+      applyTransform();
+    } else if (act === 'download') downloadCurrent();
+    else if (act === 'close') close();
+  });
+
+  prevBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    showAt(activeIdx - 1);
+  });
+  nextBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    showAt(activeIdx + 1);
+  });
+  thumbsBar?.addEventListener('click', (e) => e.stopPropagation());
+
+  // 圖片雙擊快速縮放（1x <-> 2x）
+  mainImg.addEventListener('dblclick', (e) => {
+    e.stopPropagation();
+    if (scale > 1.05) {
+      resetView();
+    } else {
+      setZoom(2);
+    }
+  });
+
+  // 滾輪平滑縮放
+  stage.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    setZoom(scale * factor);
+  }, { passive: false });
+
+  // 放大後拖曳平移
+  mainImg.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    if (scale <= 1) return;
+    isDragging = true;
+    didDrag = false;
+    dragStartX = e.clientX;
+    dragStartY = e.clientY;
+    dragOrigX = panX;
+    dragOrigY = panY;
+    mainImg.classList.add('is-dragging');
+    mainImg.setPointerCapture?.(e.pointerId);
+  });
+
+  mainImg.addEventListener('pointermove', (e) => {
+    if (!isDragging) return;
+    const dx = e.clientX - dragStartX;
+    const dy = e.clientY - dragStartY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) didDrag = true;
+    panX = dragOrigX + dx;
+    panY = dragOrigY + dy;
+    applyTransform();
+  });
+
+  const endDrag = () => {
+    if (!isDragging) return;
+    isDragging = false;
+    mainImg.classList.remove('is-dragging');
+    if (didDrag) {
+      setTimeout(() => { didDrag = false; }, 60);
+    }
+  };
+  mainImg.addEventListener('pointerup', endDrag);
+  mainImg.addEventListener('pointercancel', endDrag);
+
+  mainImg.addEventListener('click', (e) => e.stopPropagation());
 
   const close = () => {
-    overlay.remove();
-    document.removeEventListener('keydown', onEsc);
+    overlay.classList.remove('show');
+    document.removeEventListener('keydown', onKeyDown);
+    setTimeout(() => overlay.remove(), 170);
   };
-  const onEsc = (e) => { if (e.key === 'Escape') close(); };
-  overlay.addEventListener('click', close);
-  document.addEventListener('keydown', onEsc);
+
+  overlay._cleanup = () => {
+    document.removeEventListener('keydown', onKeyDown);
+    overlay.remove();
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    } else if (e.key === 'ArrowLeft' && images.length > 1) {
+      e.preventDefault();
+      showAt(activeIdx - 1);
+    } else if (e.key === 'ArrowRight' && images.length > 1) {
+      e.preventDefault();
+      showAt(activeIdx + 1);
+    } else if (e.key === '+' || e.key === '=') {
+      e.preventDefault();
+      setZoom(scale * 1.25);
+    } else if (e.key === '-') {
+      e.preventDefault();
+      setZoom(scale / 1.25);
+    } else if (e.key === '0') {
+      e.preventDefault();
+      resetView();
+    } else if (e.key === 'r' || e.key === 'R') {
+      e.preventDefault();
+      rotation = (rotation + 90) % 360;
+      applyTransform();
+    }
+  };
+
+  stage.addEventListener('click', () => {
+    if (didDrag) return;
+    close();
+  });
+  document.addEventListener('keydown', onKeyDown);
+
+  renderThumbs();
+  showAt(activeIdx);
   document.body.appendChild(overlay);
+  requestAnimationFrame(() => overlay.classList.add('show'));
 }
+window.openImageLightbox = openImageLightbox;
+
+// 全域委派：點擊聊天室、Artifacts 預覽、研究報告中的 Markdown 圖片皆可開啟燈箱
+document.addEventListener('click', (e) => {
+  const img = e.target?.closest?.('.markdown-body img');
+  if (!img || img.closest('.image-lightbox-overlay')) return;
+  if (img.closest('a[href]')) return;
+  const src = img.currentSrc || img.getAttribute('src');
+  if (!src) return;
+
+  const scope = img.closest('.chat-message, .markdown-body') || img.parentElement;
+  const candidates = scope
+    ? Array.from(scope.querySelectorAll('.markdown-body img, img')).filter((el) => {
+        if (el.closest('a[href]')) return false;
+        return Boolean(el.currentSrc || el.getAttribute('src'));
+      })
+    : [img];
+
+  // 去重保留 DOM 順序
+  const seen = new Set();
+  const uniqueEls = candidates.filter((el) => {
+    if (seen.has(el)) return false;
+    seen.add(el);
+    return true;
+  });
+
+  const list = uniqueEls.map((el) => ({
+    src: el.currentSrc || el.getAttribute('src'),
+    alt: el.getAttribute('alt') || '圖片預覽',
+  }));
+  const clickedIdx = Math.max(0, uniqueEls.indexOf(img));
+  openImageLightbox(list, clickedIdx);
+});
 
 // 推理統計彈出視窗（Inference statistics）
 function openInferenceStatsModal(stats) {
@@ -1355,7 +1674,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
             <i class="fa-solid fa-xmark"></i>
           </button>
         `;
-        item.querySelector('img').addEventListener('click', () => openImageLightbox(dataUrl));
+        item.querySelector('img').addEventListener('click', () => openImageLightbox(this.pendingImages, idx));
         item.querySelector('.chat-image-remove-btn').addEventListener('click', () => {
           this.pendingImages.splice(idx, 1);
           this.renderImagePreviews();
@@ -2806,11 +3125,11 @@ function updateChatModelBadge(modelName, syncVision = true) {
         if (Array.isArray(msg.images) && msg.images.length > 0) {
           const imgGrid = document.createElement('div');
           imgGrid.className = 'chat-message-images';
-          msg.images.forEach(src => {
+          msg.images.forEach((src, imgIdx) => {
             const img = document.createElement('img');
             img.src = src;
-            img.alt = '附圖';
-            img.addEventListener('click', () => openImageLightbox(src));
+            img.alt = `附圖 ${imgIdx + 1}`;
+            img.addEventListener('click', () => openImageLightbox(msg.images, imgIdx));
             imgGrid.appendChild(img);
           });
           div.appendChild(imgGrid);
