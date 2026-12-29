@@ -7338,6 +7338,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
           settings.smallLLM,
           typeof data.thinkingSupported === 'boolean' ? data.thinkingSupported : null
         );
+        window.app?.contextInspector?.scheduleRefresh?.(50);
       }
       return res.ok;
     } catch (err) {

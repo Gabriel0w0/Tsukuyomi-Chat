@@ -3588,13 +3588,14 @@ async def inspect_context_window(req: Request, payload: ContextInspectPayload):
     target_llm_id = user_settings.get("smallLLM") or CHAT_MODEL
     req_max_memory = int(user_settings.get("maxMemory", MAX_MEMORY) or MAX_MEMORY)
 
-    # 若主模型已載入於記憶體中，直接使用其精準 Tokenizer；否則以輕量估算避免阻塞
-    model_obj = chat_model if (chat_model is not None and not getattr(chat_model, "_unloaded", False)) else None
-    effective_model_id = (
-        model_obj.model_name_or_path
-        if model_obj is not None and getattr(model_obj, "model_name_or_path", "")
-        else target_llm_id
+    # 永遠以使用者目前選擇的模型為準；僅在該模型已載入記憶體時復用其精準 Tokenizer，避免切換模型後仍顯示舊模型
+    effective_model_id = target_llm_id
+    loaded_matches = (
+        chat_model is not None
+        and not getattr(chat_model, "_unloaded", False)
+        and (getattr(chat_model, "model_name_or_path", "") or "").strip() == target_llm_id
     )
+    model_obj = chat_model if loaded_matches else None
 
     project = (
         await _to_thread(_get_user_project, user_id, payload.project_id)
