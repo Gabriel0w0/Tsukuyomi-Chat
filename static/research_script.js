@@ -99,6 +99,26 @@ function updateThinkingCapability(modelName, serverThinkingFlag = null) {
 }
 window.updateThinkingCapability = updateThinkingCapability;
 
+// 全域浮動選單互斥管理器：開啟任一浮動選單／彈出面板時，自動收合其他已開啟的浮動選單
+const FloatingMenuManager = {
+  _closers: new Map(),
+  register(id, closeFn) {
+    if (!id || typeof closeFn !== 'function') return;
+    this._closers.set(id, closeFn);
+  },
+  closeAll(exceptId = null) {
+    for (const [id, closeFn] of this._closers.entries()) {
+      if (id === exceptId) continue;
+      try {
+        closeFn();
+      } catch (e) {
+        console.debug(`[FloatingMenu] close "${id}" failed:`, e);
+      }
+    }
+  }
+};
+window.FloatingMenuManager = FloatingMenuManager;
+
 // 全螢幕圖片放大燈箱（支援縮放、拖曳平移、旋轉、多圖切換、下載與鍵盤快捷鍵）
 function openImageLightbox(srcOrList, initialIndex = 0) {
   const rawList = Array.isArray(srcOrList) ? srcOrList : [srcOrList];
@@ -1738,28 +1758,39 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
       updateThinkingUI(this.thinkingLevel);
 
+      const closeThinkingPopover = () => {
+        this.thinkingPopover?.classList.add('hidden');
+        this.thinkingBtn?.setAttribute('aria-expanded', 'false');
+      };
+      FloatingMenuManager.register('thinkingLevel', closeThinkingPopover);
+
       this.thinkingBtn?.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.thinkingPopover?.classList.toggle('hidden');
+        const willOpen = this.thinkingPopover?.classList.contains('hidden');
+        if (willOpen) {
+          FloatingMenuManager.closeAll('thinkingLevel');
+        }
+        this.thinkingPopover?.classList.toggle('hidden', !willOpen);
+        this.thinkingBtn?.setAttribute('aria-expanded', String(Boolean(willOpen)));
       });
 
       this.thinkingPopover?.querySelectorAll('.thinking-option-item').forEach(item => {
         item.addEventListener('click', (e) => {
           e.stopPropagation();
           updateThinkingUI(item.dataset.level);
-          this.thinkingPopover?.classList.add('hidden');
+          closeThinkingPopover();
         });
       });
 
       document.addEventListener('click', (e) => {
         if (!e.target.closest('.thinking-level-wrapper')) {
-          this.thinkingPopover?.classList.add('hidden');
+          closeThinkingPopover();
         }
       });
 
       document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
-          this.thinkingPopover?.classList.add('hidden');
+          closeThinkingPopover();
         }
       });
 
@@ -2606,12 +2637,20 @@ function updateChatModelBadge(modelName, syncVision = true) {
       window.addEventListener('resize', () => {
         if (this.activeMenuRoom) this.closeRoomActionMenu();
       });
+
+      FloatingMenuManager.register('roomAction', () => {
+        if (this.activeMenuRoom) this.closeRoomActionMenu();
+      });
+      FloatingMenuManager.register('textQuote', () => {
+        this._hideSelectionQuotePopover?.();
+      });
     }
 
     openRoomActionMenu(roomTitle, anchorBtn, rowEl) {
       const menu = this.roomActionMenu;
       if (!menu || !roomTitle || !this.data[roomTitle]) return;
 
+      FloatingMenuManager.closeAll('roomAction');
       this.closeRoomActionMenu();
       this.activeMenuRoom = roomTitle;
       this.activeMenuRowEl = rowEl || null;
@@ -4824,6 +4863,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
 
     initEventListeners() {
+      FloatingMenuManager.register('attachQuick', () => this.closeQuickMenu());
+
       // 1. 點擊左側「+」號：切換快速選單
       this.toggleBtn?.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -4831,8 +4872,12 @@ function updateChatModelBadge(modelName, syncVision = true) {
           this.filePanel?.classList.toggle('collapsed');
           return;
         }
-        const isHidden = this.quickMenu.classList.toggle('hidden');
-        this.toggleBtn.classList.toggle('menu-open', !isHidden);
+        const willOpen = this.quickMenu.classList.contains('hidden');
+        if (willOpen) {
+          FloatingMenuManager.closeAll('attachQuick');
+        }
+        this.quickMenu.classList.toggle('hidden', !willOpen);
+        this.toggleBtn.classList.toggle('menu-open', willOpen);
       });
 
       // 2. 快速選單：上傳檔案並展開右側 Local RAG 面板
@@ -6171,6 +6216,10 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
 
     initEvents() {
+      FloatingMenuManager.register('contextInspector', () => {
+        if (this.isOpen) this.setOpen(false);
+      });
+
       this.btn?.addEventListener('click', (e) => {
         e.stopPropagation();
         const nextOpen = !this.isOpen;
@@ -6198,7 +6247,11 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
 
     setOpen(open) {
-      this.isOpen = Boolean(open);
+      const nextOpen = Boolean(open);
+      if (nextOpen) {
+        FloatingMenuManager.closeAll('contextInspector');
+      }
+      this.isOpen = nextOpen;
       this.popover?.classList.toggle('hidden', !this.isOpen);
       this.btn?.classList.toggle('active', this.isOpen);
       this.btn?.setAttribute('aria-expanded', String(this.isOpen));
@@ -7802,16 +7855,14 @@ function updateChatModelBadge(modelName, syncVision = true) {
         inferenceParamsPopover.classList.add('hidden');
         inferenceParamsBtn.setAttribute('aria-expanded', 'false');
       };
+      FloatingMenuManager.register('inferenceParams', closeInferencePopover);
 
       inferenceParamsBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         const willOpen = inferenceParamsPopover.classList.contains('hidden');
-        // 關閉同列其他浮動選單避免重疊
-        document.getElementById('thinkingLevelPopover')?.classList.add('hidden');
-        document.getElementById('contextInspectorPopover')?.classList.add('hidden');
-        document.getElementById('modelDropdownMenu')?.classList.add('hidden');
-        document.getElementById('attachQuickMenu')?.classList.add('hidden');
-
+        if (willOpen) {
+          FloatingMenuManager.closeAll('inferenceParams');
+        }
         inferenceParamsPopover.classList.toggle('hidden', !willOpen);
         inferenceParamsBtn.setAttribute('aria-expanded', String(willOpen));
       });
@@ -7975,11 +8026,17 @@ function updateChatModelBadge(modelName, syncVision = true) {
     if (!selectorBtn || !dropdownMenu || selectorBtn.dataset.bound === 'true') return;
     selectorBtn.dataset.bound = 'true';
 
+    const closeModelDropdown = () => {
+      dropdownMenu.classList.add('hidden');
+      selectorBtn.classList.remove('active');
+      window._collapseQuickResidentModels?.();
+    };
+    FloatingMenuManager.register('modelDropdown', closeModelDropdown);
+
     async function selectNewModel(newModelName) {
       if (!newModelName) return;
       updateChatModelBadge(newModelName);
-      dropdownMenu.classList.add('hidden');
-      selectorBtn.classList.remove('active');
+      closeModelDropdown();
 
       const smallInput = document.getElementById('small-llm-input');
       if (smallInput) smallInput.value = newModelName;
@@ -7994,10 +8051,21 @@ function updateChatModelBadge(modelName, syncVision = true) {
     function renderQuickModelOptions(catalog) {
       if (!optionsList || !catalog || !Array.isArray(catalog.families)) return;
 
+      const nameMap = window._modelDisplayNameMap || {};
       const downloadedModels = [];
       const seen = new Set();
       for (const fam of catalog.families) {
         for (const m of (fam.models || [])) {
+          if (m.name) {
+            if (m.repo_id) {
+              nameMap[m.repo_id] = m.name;
+              nameMap[m.repo_id.toLowerCase()] = m.name;
+            }
+            if (m.resolved_repo_id) {
+              nameMap[m.resolved_repo_id] = m.name;
+              nameMap[m.resolved_repo_id.toLowerCase()] = m.name;
+            }
+          }
           if (!m.downloaded) continue;
           if (m.recommended_role === 'embedding') continue;
           if (seen.has(m.repo_id)) continue;
@@ -8005,6 +8073,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
           downloadedModels.push(m);
         }
       }
+      window._modelDisplayNameMap = nameMap;
 
       const currentModelFull =
         document.getElementById('current-model-name')?.title ||
@@ -8061,6 +8130,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
         if (!res.ok) return;
         const data = await res.json();
         renderQuickModelOptions(data);
+        window.refreshRuntimeMemory?.();
       } catch (e) {
         console.debug('[QuickModel] 同步本機模型清單失敗，保留現有選項:', e);
       }
@@ -8071,9 +8141,13 @@ function updateChatModelBadge(modelName, syncVision = true) {
     selectorBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const isHidden = dropdownMenu.classList.toggle('hidden');
-      selectorBtn.classList.toggle('active', !isHidden);
-      if (!isHidden) {
+      const willOpen = dropdownMenu.classList.contains('hidden');
+      if (willOpen) {
+        FloatingMenuManager.closeAll('modelDropdown');
+      }
+      dropdownMenu.classList.toggle('hidden', !willOpen);
+      selectorBtn.classList.toggle('active', willOpen);
+      if (willOpen) {
         refreshQuickModelList();
         window.refreshRuntimeMemory?.();
       }
@@ -8081,16 +8155,20 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
     manageShortcutBtn?.addEventListener('click', async (e) => {
       e.stopPropagation();
-      dropdownMenu.classList.add('hidden');
-      selectorBtn.classList.remove('active');
+      closeModelDropdown();
       await window.switchMainView?.('settings');
       window.openModelManagerSubpage?.();
     });
 
     document.addEventListener('click', (e) => {
       if (!e.target.closest('.chat-model-badge-wrapper')) {
-        dropdownMenu.classList.add('hidden');
-        selectorBtn.classList.remove('active');
+        closeModelDropdown();
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !dropdownMenu.classList.contains('hidden')) {
+        closeModelDropdown();
       }
     });
 
@@ -8538,10 +8616,17 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
   function setupRuntimeMemoryMonitor() {
     const quickFooter = document.getElementById('quickMemFooter');
-    const quickSummary = document.getElementById('quickMemSummary');
-    const quickHint = document.getElementById('quickResidentModelsHint');
+    const quickTitle = document.getElementById('quickMemTitle');
+    const quickUsed = document.getElementById('quickMemUsed');
+    const quickTotal = document.getElementById('quickMemTotal');
+    const quickPct = document.getElementById('quickMemPct');
     const quickBarFill = document.getElementById('quickMemBarFill');
     const quickUnloadBtn = document.getElementById('quickUnloadModelsBtn');
+    const quickToggleBtn = document.getElementById('quickResidentToggleBtn');
+    const quickDot = document.getElementById('quickResidentDot');
+    const quickCountText = document.getElementById('quickResidentCountText');
+    const quickDrawer = document.getElementById('quickResidentModelsDrawer');
+    const quickListEl = document.getElementById('quickResidentModelsList');
 
     const backendBadge = document.getElementById('runtimeMemBackendBadge');
     const sysTitleEl = document.getElementById('runtimeSysMemTitle');
@@ -8557,6 +8642,18 @@ function updateChatModelBadge(modelName, syncVision = true) {
     const unloadAllBtn = document.getElementById('unloadAllModelsBtn');
 
     let isUnloading = false;
+    let isQuickModelsExpanded = false;
+    let lastResidentCount = 0;
+
+    const setQuickModelsExpanded = (expanded) => {
+      isQuickModelsExpanded = Boolean(expanded && lastResidentCount > 0);
+      if (quickToggleBtn) {
+        quickToggleBtn.setAttribute('aria-expanded', String(isQuickModelsExpanded));
+      }
+      if (quickDrawer) {
+        quickDrawer.classList.toggle('hidden', !isQuickModelsExpanded);
+      }
+    };
 
     const formatMemBytes = (bytes) => {
       const n = Number(bytes || 0);
@@ -8569,6 +8666,17 @@ function updateChatModelBadge(modelName, syncVision = true) {
     const shortModelName = (repoId) => {
       const s = String(repoId || '').trim();
       return s.includes('/') ? s.split('/').pop() : s;
+    };
+
+    const prettyModelName = (repoId) => {
+      const raw = String(repoId || '').trim();
+      if (!raw) return 'Unknown Model';
+      const catalogMap = window._modelDisplayNameMap;
+      if (catalogMap && catalogMap[raw]) return catalogMap[raw];
+      const lower = raw.toLowerCase();
+      if (catalogMap && catalogMap[lower]) return catalogMap[lower];
+      if (lower.includes('bge-small-zh-v1.5')) return 'BGE Small ZH v1.5 (Embedding)';
+      return shortModelName(raw);
     };
 
     const roleShortLabel = (role) => {
@@ -8599,24 +8707,62 @@ function updateChatModelBadge(modelName, syncVision = true) {
       const usedStr = totalB > 0 ? `${(usedB / (1024 ** 3)).toFixed(1)}` : '--';
       const totalStr = totalB > 0 ? `${(totalB / (1024 ** 3)).toFixed(1)}` : '--';
       const memTitle = sys.unified ? 'Unified Memory' : '系統記憶體';
+      lastResidentCount = models.length;
 
-      // 1. 更新聊天室快速模型下拉選單底部
-      if (quickSummary) {
-        quickSummary.textContent = totalB > 0
-          ? `${sys.unified ? 'Unified' : 'RAM'} ${usedStr} / ${totalStr} GB (${pct.toFixed(0)}%)`
-          : `本程式常駐 ${formatMemBytes(rssB)}`;
+      // 1. 更新聊天室快速模型下拉選單底部（可折疊駐留模型清單卡片）
+      if (quickTitle) quickTitle.textContent = memTitle;
+      if (quickUsed) {
+        quickUsed.textContent = totalB > 0 ? usedStr : formatMemBytes(rssB);
       }
-      if (quickHint) {
-        if (models.length === 0) {
-          quickHint.textContent = '目前無駐留模型';
-        } else {
-          const names = models.map(m => shortModelName(m.model_id)).join(' · ');
-          quickHint.textContent = `駐留 ${models.length} 個：${names}`;
-        }
+      if (quickTotal) {
+        quickTotal.textContent = totalB > 0 ? `/ ${totalStr} GB` : '常駐';
+      }
+      if (quickPct) {
+        quickPct.textContent = totalB > 0 ? `${Math.round(pct)}%` : '--';
+        applyBarLevel(quickPct, pct);
       }
       if (quickBarFill) {
         quickBarFill.style.width = `${pct.toFixed(1)}%`;
         applyBarLevel(quickBarFill, pct);
+      }
+      if (quickDot) {
+        quickDot.classList.toggle('is-empty', models.length === 0);
+      }
+      if (quickCountText) {
+        quickCountText.textContent = models.length > 0
+          ? `${models.length} 個模型駐留中`
+          : '目前無模型駐留';
+      }
+      if (quickToggleBtn) {
+        quickToggleBtn.disabled = models.length === 0;
+        quickToggleBtn.classList.toggle('no-models', models.length === 0);
+      }
+      if (quickListEl) {
+        quickListEl.innerHTML = '';
+        models.forEach((m) => {
+          const row = document.createElement('div');
+          row.className = 'quick-resident-row';
+          row.title = `${m.model_id} · ${roleShortLabel(m.role)} (${m.device || 'local'})`;
+
+          const left = document.createElement('div');
+          left.className = 'quick-resident-left';
+          const icon = document.createElement('i');
+          icon.className = m.role === 'embedder' ? 'fa-solid fa-layer-group' : 'fa-solid fa-microchip';
+          const nameEl = document.createElement('span');
+          nameEl.className = 'quick-resident-name';
+          nameEl.textContent = prettyModelName(m.model_id);
+          left.append(icon, nameEl);
+
+          const statusEl = document.createElement('span');
+          statusEl.className = `quick-resident-status${m.busy ? ' busy' : ''}`;
+          statusEl.textContent = m.busy ? '推論中' : '已載入';
+
+          row.append(left, statusEl);
+          quickListEl.appendChild(row);
+        });
+      }
+      if (models.length === 0) {
+        setQuickModelsExpanded(false);
       }
 
       // 2. 更新模型管理頁完整記憶體卡片
@@ -8671,7 +8817,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
             const nameSpan = document.createElement('span');
             nameSpan.className = 'runtime-model-name';
-            nameSpan.textContent = shortModelName(m.model_id);
+            nameSpan.textContent = prettyModelName(m.model_id);
             nameSpan.title = `${m.model_id} (${m.device || ''})`;
 
             const stateSpan = document.createElement('span');
@@ -8685,7 +8831,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
             btn.className = 'runtime-unload-one-btn';
             btn.textContent = '卸載';
             btn.disabled = Boolean(m.busy || isUnloading);
-            btn.title = m.busy ? '此模型正在推論中，請稍候再卸載' : `卸載 ${shortModelName(m.model_id)} 以釋放記憶體`;
+            btn.title = m.busy ? '此模型正在推論中，請稍候再卸載' : `卸載 ${prettyModelName(m.model_id)} 以釋放記憶體`;
             btn.addEventListener('click', (e) => {
               e.stopPropagation();
               unloadModels(m.role, btn);
@@ -8776,6 +8922,11 @@ function updateChatModelBadge(modelName, syncVision = true) {
     }
 
     quickFooter?.addEventListener('click', (e) => e.stopPropagation());
+    quickToggleBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (lastResidentCount === 0) return;
+      setQuickModelsExpanded(!isQuickModelsExpanded);
+    });
     quickUnloadBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
       unloadModels('all', quickUnloadBtn);
@@ -8784,6 +8935,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
     refreshMemBtn?.addEventListener('click', () => refreshRuntimeMemory(false));
 
     window.refreshRuntimeMemory = () => refreshRuntimeMemory(true);
+    window._collapseQuickResidentModels = () => setQuickModelsExpanded(false);
     refreshRuntimeMemory(true);
   }
 

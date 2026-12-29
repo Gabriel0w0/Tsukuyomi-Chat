@@ -1414,7 +1414,8 @@ body.light-theme .typing-status-text {
   position: absolute;
   bottom: calc(100% + 8px);
   left: 0;
-  width: 310px;
+  width: 356px;
+  max-width: calc(100vw - 24px);
   background: var(--bg-elevated);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
@@ -8016,62 +8017,116 @@ body.light-theme .inference-reset-btn {
 
 /* ==================== 本機記憶體／模型駐留監控與一鍵卸載 ==================== */
 .model-dropdown-mem-footer {
-  margin-top: 6px;
-  padding: 10px 12px 10px;
-  border-top: 1px solid var(--border-color);
+  margin-top: 8px;
+  padding: 12px 13px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  background: rgba(158, 134, 255, 0.04);
-  border-radius: 0 0 12px 12px;
+  gap: 9px;
+  background: rgba(16, 16, 20, 0.82);
+  border-radius: 12px;
 }
 
-.quick-mem-top {
+body.light-theme .model-dropdown-mem-footer {
+  background: rgba(124, 92, 255, 0.045);
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+.quick-mem-header {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 10px;
 }
 
-.quick-mem-text {
+.quick-mem-metric {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  font-size: 0.78rem;
-  font-weight: 600;
+}
+
+.quick-mem-title {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  letter-spacing: 0.01em;
+}
+
+.quick-mem-usage {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.quick-mem-used {
+  font-size: 1.05rem;
+  font-weight: 700;
   color: var(--text-primary);
 }
 
-.quick-mem-sub {
-  font-size: 0.71rem;
-  font-weight: 400;
+.quick-mem-total {
+  font-size: 0.78rem;
+  font-weight: 500;
   color: var(--text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.quick-mem-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.quick-mem-pct {
+  font-size: 0.82rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #a78bfa;
+}
+
+.quick-mem-pct.warn {
+  color: #f5b82e;
+}
+
+.quick-mem-pct.danger {
+  color: #f87171;
+}
+
+body.light-theme .quick-mem-pct {
+  color: #6d28d9;
+}
+
+body.light-theme .quick-mem-pct.warn {
+  color: #d97706;
+}
+
+body.light-theme .quick-mem-pct.danger {
+  color: #dc2626;
 }
 
 .quick-unload-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 5px 10px;
+  padding: 5px 11px;
   border-radius: 999px;
-  border: 1px solid rgba(167, 139, 250, 0.4);
-  background: rgba(158, 134, 255, 0.14);
-  color: #ddd6fe;
+  border: 1px solid rgba(167, 139, 250, 0.42);
+  background: rgba(139, 92, 246, 0.16);
+  color: #e9d5ff;
   font-size: 0.74rem;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .quick-unload-btn:hover:not(:disabled) {
-  background: rgba(158, 134, 255, 0.24);
-  border-color: rgba(167, 139, 250, 0.72);
+  background: rgba(139, 92, 246, 0.28);
+  border-color: rgba(196, 181, 253, 0.75);
   color: #ffffff;
 }
 
@@ -8089,6 +8144,137 @@ body.light-theme .quick-unload-btn {
 body.light-theme .quick-unload-btn:hover:not(:disabled) {
   background: rgba(124, 92, 255, 0.2);
   color: #4c1d95;
+}
+
+.quick-mem-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 2px 1px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: color 0.15s ease;
+}
+
+.quick-mem-toggle:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.quick-mem-toggle:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+
+.quick-mem-toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.quick-mem-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #a78bfa;
+  box-shadow: 0 0 6px rgba(167, 139, 250, 0.65);
+  flex-shrink: 0;
+}
+
+.quick-mem-dot.is-empty {
+  background: var(--text-tertiary);
+  box-shadow: none;
+  opacity: 0.55;
+}
+
+.quick-mem-chevron {
+  font-size: 0.7rem;
+  color: var(--text-tertiary);
+  transition: transform 0.18s ease, color 0.15s ease;
+  flex-shrink: 0;
+}
+
+.quick-mem-toggle[aria-expanded="true"] .quick-mem-chevron {
+  transform: rotate(180deg);
+  color: var(--text-primary);
+}
+
+.quick-mem-toggle.no-models .quick-mem-chevron {
+  display: none;
+}
+
+.quick-mem-models-drawer {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding-top: 9px;
+  margin-top: 1px;
+}
+
+.quick-mem-models-drawer.hidden {
+  display: none;
+}
+
+body.light-theme .quick-mem-models-drawer {
+  border-top-color: rgba(15, 23, 42, 0.1);
+}
+
+.quick-mem-models-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.quick-resident-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.quick-resident-left {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-primary);
+}
+
+.quick-resident-left i {
+  color: #a78bfa;
+  font-size: 0.78rem;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+body.light-theme .quick-resident-left i {
+  color: #7c3aed;
+}
+
+.quick-resident-name {
+  word-break: break-word;
+  font-weight: 500;
+}
+
+.quick-resident-status {
+  font-size: 0.73rem;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.quick-resident-status.busy {
+  color: #f5b82e;
+  font-weight: 600;
 }
 
 /* 模型管理頁頂部：完整記憶體監控卡片 */

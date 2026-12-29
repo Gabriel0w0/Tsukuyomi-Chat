@@ -384,17 +384,33 @@
                   </ul>
                   <!-- 底部即時記憶體監控與一鍵釋放 RAM -->
                   <div class="model-dropdown-mem-footer" id="quickMemFooter">
-                    <div class="quick-mem-top">
-                      <div class="quick-mem-text">
-                        <span id="quickMemSummary">RAM 偵測中...</span>
-                        <span id="quickResidentModelsHint" class="quick-mem-sub">讀取駐留模型中...</span>
+                    <div class="quick-mem-header">
+                      <div class="quick-mem-metric">
+                        <span id="quickMemTitle" class="quick-mem-title">Unified Memory</span>
+                        <div class="quick-mem-usage">
+                          <strong id="quickMemUsed" class="quick-mem-used">--</strong>
+                          <span id="quickMemTotal" class="quick-mem-total">/ -- GB</span>
+                        </div>
                       </div>
-                      <button type="button" id="quickUnloadModelsBtn" class="quick-unload-btn" title="卸載所有駐留模型並釋放 RAM">
-                        <i class="fa-solid fa-broom"></i> 釋放 RAM
-                      </button>
+                      <div class="quick-mem-right">
+                        <span id="quickMemPct" class="quick-mem-pct">0%</span>
+                        <button type="button" id="quickUnloadModelsBtn" class="quick-unload-btn" title="卸載所有駐留模型並釋放 RAM">
+                          <i class="fa-solid fa-broom"></i> 釋放 RAM
+                        </button>
+                      </div>
                     </div>
                     <div class="runtime-mem-bar-track compact">
                       <div id="quickMemBarFill" class="runtime-mem-bar-fill" style="width: 0%"></div>
+                    </div>
+                    <button type="button" id="quickResidentToggleBtn" class="quick-mem-toggle" aria-expanded="false">
+                      <span class="quick-mem-toggle-left">
+                        <span id="quickResidentDot" class="quick-mem-dot"></span>
+                        <span id="quickResidentCountText">讀取駐留模型中...</span>
+                      </span>
+                      <i class="fa-solid fa-chevron-down quick-mem-chevron" aria-hidden="true"></i>
+                    </button>
+                    <div id="quickResidentModelsDrawer" class="quick-mem-models-drawer hidden">
+                      <div id="quickResidentModelsList" class="quick-mem-models-list"></div>
                     </div>
                   </div>
                 </div>
