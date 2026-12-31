@@ -1356,6 +1356,68 @@ body.light-theme .typing-status-text {
   box-shadow: var(--specular), var(--shadow-float), 0 0 0 3px var(--accent-soft);
 }
 
+/* 聊天室捲動至上方時顯示的「回到最底」圓形懸浮按鈕 */
+.scroll-to-bottom-btn {
+  position: absolute;
+  bottom: calc(100% + 14px);
+  left: 50%;
+  transform: translateX(-50%) translateY(8px) scale(0.92);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(18, 18, 22, 0.88);
+  color: #f4f4f5;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  z-index: 120;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.scroll-to-bottom-btn svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.scroll-to-bottom-btn.visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0) scale(1);
+}
+
+.scroll-to-bottom-btn.visible:hover {
+  background: rgba(34, 34, 42, 0.96);
+  border-color: rgba(255, 255, 255, 0.32);
+  color: #ffffff;
+  transform: translateX(-50%) translateY(-2px) scale(1.04);
+}
+
+.scroll-to-bottom-btn.visible:active {
+  transform: translateX(-50%) translateY(0) scale(0.96);
+}
+
+body.light-theme .scroll-to-bottom-btn {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #18181b;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
+}
+
+body.light-theme .scroll-to-bottom-btn.visible:hover {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.28);
+  color: #09090b;
+}
+
 /* 靠左 1px 精準對齊的頁籤式模型切換器 */
 .chat-model-badge-wrapper {
   position: absolute;

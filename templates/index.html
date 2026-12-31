@@ -297,6 +297,13 @@
           </div>
 
           <div id="chat-input-area" class="chat-input-bar">
+            <!-- 捲動至上方時顯示的「回到最底」懸浮按鈕 -->
+            <button type="button" id="scrollToBottomBtn" class="scroll-to-bottom-btn" title="回到最新訊息" aria-label="捲動至最下方" tabindex="-1">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M12 5V19M12 19L6.5 13.5M12 19L17.5 13.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+
             <!-- 選取文字引用預覽列（有引用內容時自動展開於輸入框頂部） -->
             <div id="chatQuotePreviewBar" class="chat-quote-preview-bar hidden">
               <div class="chat-quote-preview-body">

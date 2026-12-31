@@ -1773,6 +1773,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
       this.newChatBtn = document.getElementById('newChatBtn');
       this.typingIndicator = document.getElementById('typing-indicator');
       this.inputArea = document.getElementById('chat-input-area');
+      this.scrollToBottomBtn = document.getElementById('scrollToBottomBtn');
       this.imagePreviewBar = document.getElementById('chatImagePreviewBar');
       this.imageUploadInput = document.getElementById('imageUpload');
       this.quickUploadImageBtn = document.getElementById('quickUploadImageBtn');
@@ -2125,6 +2126,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
       this._initSelectionQuote();
       this._initBackupControls();
+      this._initScrollToBottomBtn();
     }
 
     _initBackupControls() {
@@ -3005,11 +3007,54 @@ function updateChatModelBadge(modelName, syncVision = true) {
       return distance <= threshold;
     }
 
+    _initScrollToBottomBtn() {
+      if (!this.chatMessages || !this.scrollToBottomBtn) return;
+
+      this.scrollToBottomBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.chatMessages.scrollTo({
+          top: this.chatMessages.scrollHeight,
+          behavior: 'smooth'
+        });
+      });
+
+      this.chatMessages.addEventListener('scroll', () => {
+        this.updateScrollToBottomBtn();
+      }, { passive: true });
+
+      // 展開／收合深度思考區塊時同步更新捲動按鈕狀態
+      this.chatMessages.addEventListener('toggle', () => {
+        requestAnimationFrame(() => this.updateScrollToBottomBtn());
+      }, true);
+
+      window.addEventListener('resize', () => {
+        this.updateScrollToBottomBtn();
+      });
+
+      this.updateScrollToBottomBtn();
+    }
+
+    updateScrollToBottomBtn(threshold = 120) {
+      if (!this.chatMessages || !this.scrollToBottomBtn) return;
+      const distance =
+        this.chatMessages.scrollHeight -
+        this.chatMessages.scrollTop -
+        this.chatMessages.clientHeight;
+      const shouldShow =
+        !this.chatMessages.classList.contains('hidden') &&
+        this.chatMessages.scrollHeight > this.chatMessages.clientHeight + threshold &&
+        distance > threshold;
+
+      this.scrollToBottomBtn.classList.toggle('visible', shouldShow);
+      this.scrollToBottomBtn.tabIndex = shouldShow ? 0 : -1;
+    }
+
     scrollToBottom(force = false) {
       if (!this.chatMessages) return;
       if (force || this.isNearBottom()) {
         this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
       }
+      this.updateScrollToBottomBtn();
     }
 
     buildMessageActionsBar(msg, finalAnswer, isLastBotMsg, msgIndex = null, msgDiv = null) {
@@ -3476,6 +3521,7 @@ function updateChatModelBadge(modelName, syncVision = true) {
           targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
           targetEl.classList.add('chat-message-highlight');
           setTimeout(() => targetEl.classList.remove('chat-message-highlight'), 2200);
+          requestAnimationFrame(() => this.updateScrollToBottomBtn());
           return;
         }
       }
@@ -3788,6 +3834,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
           if (shouldScroll) {
             this.scrollToBottom(true);
+          } else {
+            this.updateScrollToBottomBtn();
           }
         } else if (event.type === 'done') {
           const detectedEmotion = extractEmotionTag(event.reply || rawAccumulated);
@@ -3847,6 +3895,8 @@ function updateChatModelBadge(modelName, syncVision = true) {
 
             if (shouldScroll) {
               this.scrollToBottom(true);
+            } else {
+              this.updateScrollToBottomBtn();
             }
           } else {
             bubble.remove();
