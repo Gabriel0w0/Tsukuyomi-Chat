@@ -35,7 +35,7 @@ window.AppState = AppState;
 function guessModelSupportsVision(modelId = '') {
   if (!modelId) return false;
   if (/gemma[-_]?3[-_]?1b/i.test(modelId)) return false;
-  return /(gemma[-_]?3[-_]?(4b|12b|27b)|gemma[-_]?3n|gemma[-_]?4|qwen[\d.]*[-_]?vl|llama[-_]?3\.2[-_]?(11b|90b)[-_]?vision|llava|pixtral|paligemma|minicpm[-_]?v|internvl|smolvlm|moondream|[-_]vl\b|vision)/i.test(modelId);
+  return /(gemma[-_]?3[-_]?(4b|12b|27b)|gemma[-_]?3n|gemma[-_]?4|ministral[-_]?3|qwen[-_]?3\.5|qwen[\d.]*[-_]?vl|llama[-_]?3\.2[-_]?(11b|90b)[-_]?vision|llava|pixtral|paligemma|minicpm[-_]?v|internvl|smolvlm|moondream|[-_]vl\b|vision)/i.test(modelId);
 }
 
 // 前端預判模型思考模式能力（與後端 mlx_engine.py 規則對齊）
